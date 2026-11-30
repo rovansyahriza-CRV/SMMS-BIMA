@@ -322,7 +322,31 @@ function setupLoginSearch() {
   });
 }
 
+// ---------- Training & Sertifikat (SmartFin) tanpa login ulang ----------
+// Link sidebar #lnkTraining membawa tiket sekali pakai (berlaku 2 menit) dari fin_sso_ticket, ditukar SmartFin
+// jadi sesi SmartFin. Tiket diperbarui berkala & setelah diklik, jadi link selalu siap dipakai. Tanpa sesi /
+// gagal ambil tiket -> link biasa ke halaman Training (login manual).
+const SF_TRAINING_URL = 'https://rovansyahriza-crv.github.io/SmartFin-BIMA/';
+let sfTicketTimer = null;
+async function refreshTrainingLink() {
+  const a = document.getElementById('lnkTraining');
+  if (!a) return;
+  a.href = SF_TRAINING_URL + '#training';
+  const tok = currentUser && currentUser.sessionToken;
+  if (!tok) return;
+  try {
+    const { data, error } = await supabaseClient.rpc('fin_sso_ticket', { p_token: tok });
+    if (!error && data && data.ticket) a.href = SF_TRAINING_URL + '#training&sso=' + data.ticket;
+  } catch (e) { /* tetap link biasa */ }
+}
+function startTrainingLink() {
+  refreshTrainingLink();
+  if (!sfTicketTimer) sfTicketTimer = setInterval(refreshTrainingLink, 100000);
+}
+document.addEventListener('click', (e) => { if (e.target.closest('#lnkTraining')) setTimeout(refreshTrainingLink, 800); });
+
 function updateUIAuth() {
+  if (currentUser) startTrainingLink();
   const formCard = document.querySelector('.form-card');
   const loginModal = document.getElementById('loginModal');
   const userInfoEl = document.getElementById('userInfo');
