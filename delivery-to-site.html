@@ -773,7 +773,7 @@ async function showDispatchForm(projCode) {
     const { data: pos, error } = await supabaseClient
       .from('purchaseOrder')
       .select('POID, DocNumber, DocType, VendorID')
-      .eq('Status', 'Approved')
+      .in('Status', ['Approved', 'Barang Tiba di Site']) // PO yang sebagian sudah tiba di site tetap bisa dikirim sisanya
       .in('POID', projectPoIds)
       .order('CreatedDate', { ascending: false });
     if (error) throw error;
@@ -812,21 +812,47 @@ document.getElementById('selectPoDispatch').addEventListener('change', async (e)
     if (detErr) throw detErr;
 
     const { data: received } = await supabaseClient.from('vendorReceiving').select('PODetailID, QtyReceived').eq('POID', poId);
-    const { data: alreadyDispatched } = await supabaseClient.from('delivery').select('PODetailID, QtyDelivered').eq('POID', poId);
+    const { data: alreadyDispatched } = await supabaseClient.from('delivery').select('DeliveryID, PODetailID, QtyDelivered').eq('POID', poId);
 
-    const receivedMap = {}, dispatchedMap = {};
+    const receivedMap = {}, dispatchedMap = {}, returnedMap = {};
     (received || []).forEach(r => receivedMap[r.PODetailID] = (receivedMap[r.PODetailID] || 0) + Number(r.QtyReceived || 0));
     (alreadyDispatched || []).forEach(d => dispatchedMap[d.PODetailID] = (dispatchedMap[d.PODetailID] || 0) + Number(d.QtyDelivered || 0));
 
+    // Barang retur dari end user kembali ke gudang HO -> boleh dikirim lagi ke site.
+    // Rantai: materialReturn -> endUserReceiving -> siteReceiving -> delivery (PODetailID).
+    const podByDelivery = {};
+    (alreadyDispatched || []).forEach(d => podByDelivery[d.DeliveryID] = d.PODetailID);
+    const deliveryIds = Object.keys(podByDelivery).map(Number);
+    if (deliveryIds.length > 0) {
+      const { data: srRows } = await supabaseClient.from('siteReceiving').select('ReceivingID, DeliveryID').in('DeliveryID', deliveryIds);
+      const delByReceiving = {};
+      (srRows || []).forEach(r => delByReceiving[r.ReceivingID] = r.DeliveryID);
+      const receivingIds = Object.keys(delByReceiving).map(Number);
+      if (receivingIds.length > 0) {
+        const { data: euRows } = await supabaseClient.from('endUserReceiving').select('ConfirmationID, ReceivingID').in('ReceivingID', receivingIds);
+        const recByConfirmation = {};
+        (euRows || []).forEach(r => recByConfirmation[r.ConfirmationID] = r.ReceivingID);
+        const confirmationIds = Object.keys(recByConfirmation).map(Number);
+        if (confirmationIds.length > 0) {
+          const { data: retRows } = await supabaseClient.from('materialReturn').select('ConfirmationID, QtyReturned').in('ConfirmationID', confirmationIds);
+          (retRows || []).forEach(r => {
+            const pod = podByDelivery[delByReceiving[recByConfirmation[r.ConfirmationID]]];
+            if (pod != null) returnedMap[pod] = (returnedMap[pod] || 0) + Number(r.QtyReturned || 0);
+          });
+        }
+      }
+    }
+
     const itemsReady = (details || []).map(d => {
       const receivedQty = receivedMap[d.PODetailID] || 0;
+      const returnedQty = returnedMap[d.PODetailID] || 0;
       const dispatchedQty = dispatchedMap[d.PODetailID] || 0;
-      const sisa = receivedQty - dispatchedQty;
+      const sisa = receivedQty + returnedQty - dispatchedQty;
       return { ...d, sisa };
     }).filter(d => d.sisa > 0);
 
     if (itemsReady.length === 0) {
-      wrapEl.innerHTML = '<p style="font-size:13px;color:var(--text-muted);">Tidak ada item yang siap dikirim (belum diterima dari vendor, atau sudah dikirim semua).</p>';
+      wrapEl.innerHTML = '<p style="font-size:13px;color:var(--text-muted);">Tidak ada item yang siap dikirim (belum diterima dari vendor / retur, atau sudah dikirim semua).</p>';
       return;
     }
 

@@ -3971,7 +3971,7 @@ async function loadVendorReceivingPage() {
     const { data, error } = await supabaseClient
       .from('purchaseOrder')
       .select('POID, DocNumber, DocType, TotalAmount, VendorID')
-      .eq('Status', 'Approved')
+      .in('Status', ['Approved', 'Barang Tiba di Site']) // sisa dari vendor tetap bisa diterima setelah sebagian tiba di site
       .order('CreatedDate', { ascending: false });
     if (error) throw error;
 

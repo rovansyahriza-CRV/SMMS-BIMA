@@ -734,7 +734,10 @@ async function loadMonitoring() {
         sm.totalRequested += qtyRequestedNum;
         sm.totalVendorReceived += qtyVendorReceived;
         sm.totalHandedOver += qtyEndUserNet;
-        sm.totalReturnedHO += Math.max(0, qtyEndUser - qtyEndUserNet);
+        // Retur yang MASIH di gudang HO: barang retur yang sudah dikirim ulang ke site tidak dihitung lagi.
+        const qtyReturned = Math.max(0, qtyEndUser - qtyEndUserNet);
+        const qtyDelivered = deliveries.reduce((s, d) => s + Number(d.QtyDelivered || 0), 0);
+        sm.totalReturnedHO += Math.min(qtyReturned, Math.max(0, qtyVendorReceived + qtyReturned - qtyDelivered));
         deliveries.forEach(d => {
           // OnHand site = diterima di site - pernah diserahkan (gross): barang retur sudah ke gudang HO.
           const onHandHere = (srByDelivery[d.DeliveryID] || 0) - (euByDelivery[d.DeliveryID] || 0);
