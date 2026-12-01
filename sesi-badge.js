@@ -123,7 +123,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const brand = document.querySelector('.brand-row');
   if (!brand) return;
   const a = document.createElement('a');
-  a.href = '/Fusion4/digital-badge.html';
+  a.href = 'https://fusion4app.com/digital-badge.html';
   a.textContent = '← Kembali ke Badge';
   a.style.cssText = 'display:inline-block; margin-bottom:10px; font-size:13px; font-weight:700; color:var(--steel); text-decoration:none;';
   brand.parentNode.insertBefore(a, brand);
