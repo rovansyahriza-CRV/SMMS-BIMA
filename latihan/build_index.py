@@ -1,0 +1,43 @@
+import re, sys
+src = open(sys.argv[1], encoding='utf-8', newline='').read()
+nl = '\r\n' if '\r\n' in src else '\n'
+s = src
+# 1. Path relatif -> folder induk
+def fix(m):
+    attr, q, val = m.group(1), m.group(2), m.group(3)
+    if re.match(r'^(https?:|#|javascript:|data:|mailto:|tel:|/|\.\./)', val): return m.group(0)
+    return f'{attr}={q}../{val}{q}'
+s = re.sub(r'\b(src|href)=(["\'])([^"\']+)\2', fix, s)
+# 2. supabase-js asli -> mesin latihan (yang kedua dihapus), heartbeat dihapus
+engine = ('<script src="latihan-config.js?v=1"></script>' + nl +
+          '  <script src="latihan-engine.js?v=1"></script>' + nl +
+          '  <script src="latihan-seed.js?v=1"></script>')
+cdn = '<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>'
+assert s.count(cdn) >= 1
+s = s.replace(cdn, engine, 1).replace(cdn, '')
+s = re.sub(r'<script src="\.\./supabase-heartbeat\.js[^"]*"></script>\s*', '', s)
+# 3. Upload Drive diganti tiruan (sebelum app.js)
+stub = ('<script>/* MODE LATIHAN: tidak upload ke Google Drive */' + nl +
+        'window.uploadToDrive = async () => ({ fileId: "latihan-" + Date.now(), url: "" });' + nl +
+        'window.uploadReportPdfToDrive = async () => ({ fileId: "latihan-" + Date.now(), url: "" });</script>' + nl)
+s = re.sub(r'(<script src="\.\./app\.js)', stub.replace('\\', '\\\\') + r'\1', s, count=1)
+# 4. Judul, banner, sembunyikan link ke sistem asli
+s = re.sub(r'<title>([^<]*)</title>', r'<title>LATIHAN · \1</title>', s, count=1)
+css = ('<style>' + nl +
+ 'body{padding-bottom:44px}' + nl +
+ '#latihanBanner{position:fixed;left:0;right:0;bottom:0;z-index:9999;pointer-events:none;box-shadow:0 -4px 14px rgba(0,0,0,.18);display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:center;'
+ 'padding:8px 14px;background:#B8441A;color:#FFF8F2;font:600 13px "Plus Jakarta Sans",sans-serif;letter-spacing:.02em}' + nl +
+ '#latihanBanner b{font-weight:800;letter-spacing:.08em}' + nl +
+ '#latihanBanner .lb-pill{background:rgba(255,255,255,.18);padding:3px 10px;border-radius:999px;font-weight:600}' + nl +
+ '#latihanBanner .lb-bad{background:#FFE1D6;color:#8A2B0C}' + nl +
+ '#latihanBanner button{pointer-events:auto;background:#FFF8F2;color:#B8441A;border:0;border-radius:6px;padding:4px 10px;font:700 12px inherit;cursor:pointer}' + nl +
+ 'a.sidebar-nav-btn[href*="monitoring.html"],#lnkTraining{display:none!important}' + nl +
+ '</style>' + nl)
+s = s.replace('</head>', css + '</head>', 1)
+banner = ('<div id="latihanBanner"><b>MODE LATIHAN</b><span>Data fiktif · tidak tersambung ke SMMS asli · password semua akun: '
+          '<b id="lbPass">latihan</b></span><span class="lb-status"></span>'
+          '<button type="button" onclick="LATIHAN.reload(true).then(()=>{if(typeof loadCurrentCategory===\'function\')loadCurrentCategory();if(typeof loadApprovalList===\'function\')loadApprovalList();if(typeof loadRequestTableData===\'function\')loadRequestTableData();})">↻ Muat ulang data</button></div>' + nl)
+s = re.sub(r'(<body[^>]*>)', lambda m: m.group(1) + nl + banner, s, count=1)
+s = s.replace('</body>', '<script>document.getElementById("lbPass").textContent = window.LATIHAN_PASSWORD; LATIHAN.updateBanner(); LATIHAN.reload(true);</script>' + nl + '</body>', 1)
+open(sys.argv[2], 'w', encoding='utf-8', newline='').write(s)
+print('ok')
