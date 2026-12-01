@@ -633,8 +633,9 @@ async function loadMonitoring() {
     // -- End User Receiving (per ReceivingID -> naik ke DeliveryID -> naik ke PODetailID) --
     // Dihitung 2 versi: "gross" (apa adanya, buat tracking progres per Request -- fakta bahwa
     // barang PERNAH diserahterima gak berubah walau belakangan diretur) dan "net" (dikurangi
-    // materialReturn, khusus buat Laporan Stok -- begitu barang diretur, dia harus lepas dari
-    // "Sudah Handover" dan balik lagi ke "OnHand" karena fisiknya ada lagi di site).
+    // materialReturn, khusus buat Laporan Stok -- begitu barang diretur, dia lepas dari
+    // "Sudah Handover". Barang retur dikembalikan ke GUDANG HO (diterima Petugas Gudang), jadi
+    // TIDAK balik ke OnHand site; dicatat terpisah sebagai "Retur ke Gudang HO").
     let euByReceiving = {};
     let euByReceivingNet = {};
     if (receivingIds.length > 0) {
@@ -727,14 +728,16 @@ async function loadMonitoring() {
       const stockKey = req.ItemID != null ? `${req.ItemGroup || ''}::${req.ItemID}` : `desc::${(req.ItemDescription || '').trim().toLowerCase()}`;
       if (!excludedFromStock) {
         if (!stockMap[stockKey]) {
-          stockMap[stockKey] = { ItemGroup: req.ItemGroup, ItemID: req.ItemID, ItemDescription: req.ItemDescription, Unit: req.UNIT, totalRequested: 0, totalVendorReceived: 0, totalOnHand: 0, totalHandedOver: 0, siteOnHand: {} };
+          stockMap[stockKey] = { ItemGroup: req.ItemGroup, ItemID: req.ItemID, ItemDescription: req.ItemDescription, Unit: req.UNIT, totalRequested: 0, totalVendorReceived: 0, totalOnHand: 0, totalHandedOver: 0, totalReturnedHO: 0, siteOnHand: {} };
         }
         const sm = stockMap[stockKey];
         sm.totalRequested += qtyRequestedNum;
         sm.totalVendorReceived += qtyVendorReceived;
         sm.totalHandedOver += qtyEndUserNet;
+        sm.totalReturnedHO += Math.max(0, qtyEndUser - qtyEndUserNet);
         deliveries.forEach(d => {
-          const onHandHere = (srByDelivery[d.DeliveryID] || 0) - (euByDeliveryNet[d.DeliveryID] || 0);
+          // OnHand site = diterima di site - pernah diserahkan (gross): barang retur sudah ke gudang HO.
+          const onHandHere = (srByDelivery[d.DeliveryID] || 0) - (euByDelivery[d.DeliveryID] || 0);
           if (onHandHere > 0) {
             sm.totalOnHand += onHandHere;
             const site = d.DestinationSite || '-';
@@ -1085,6 +1088,7 @@ function renderStockReport() {
       const siteHtml = siteEntries.length > 0
         ? siteEntries.map(([site, qty]) => `<span>📍 ${esc(site)} <b>${qty}</b> ${u}</span>`).join('')
         : '<span class="none">Tidak ada stok di site mana pun saat ini</span>';
+      const returHtml = sm.totalReturnedHO > 0 ? `<span>↩ Retur ke Gudang HO <b>${sm.totalReturnedHO}</b> ${u}</span>` : '';
       const tot = sm.totalInProcess + sm.totalOnHand + sm.totalHandedOver;
       const pct = v => tot > 0 ? (v / tot * 100).toFixed(1) + '%' : '0';
 
@@ -1100,7 +1104,7 @@ function renderStockReport() {
           <div class="stock-metric onhand"><div class="n">${sm.totalOnHand}<small>${u}</small></div><div class="l">OnHand</div></div>
           <div class="stock-metric handed"><div class="n">${sm.totalHandedOver}<small>${u}</small></div><div class="l">Handover</div></div>
         </div>
-        <div class="stock-site-list">${siteHtml}</div>
+        <div class="stock-site-list">${siteHtml}${returHtml}</div>
       `;
       grid.appendChild(card);
     });

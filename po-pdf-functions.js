@@ -344,7 +344,10 @@ async function generatePoPdfBase64(poHeader, vendorInfo, termData, items) {
   });
 
   y += termsBoxHeight + 20;
-  if (y > 250) { doc.addPage(); y = 20; }
+  // Blok tanda tangan (label, QR, garis, nama, jabatan) tingginya ~50mm dan harus selesai
+  // sebelum footer di y=288 -- kalau tidak muat, pindah utuh ke halaman baru.
+  const SIGNATURE_BLOCK_H = 50;
+  if (y + SIGNATURE_BLOCK_H > 280) { doc.addPage(); y = 20; }
 
   // Signatures
   doc.setFontSize(9);

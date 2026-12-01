@@ -437,7 +437,9 @@
             <div class="status-title">${docLabel}</div>
             <div class="status-docnum">${poRow.DocNumber}</div>
             <p class="status-desc">
-              Dokumen ini disetujui oleh <strong>${poRow.ManagementApprovalBy || 'Direktur'}</strong> pada <strong>${approvedDate}</strong> dengan nilai total transaksi yang sah <strong>Rp ${Number(poRow.TotalAmount || 0).toLocaleString('id-ID')}</strong>.
+              ${isApproved
+                ? `Dokumen ini disetujui oleh <strong>${poRow.ManagementApprovalBy || 'Direktur'}</strong> pada <strong>${approvedDate}</strong> dengan nilai total transaksi yang sah <strong>Rp ${Number(poRow.TotalAmount || 0).toLocaleString('id-ID')}</strong>.`
+                : `Dokumen ini <strong>belum disetujui</strong> dan belum berlaku sebagai PO/SO resmi. Nilai yang tercatat saat ini <strong>Rp ${Number(poRow.TotalAmount || 0).toLocaleString('id-ID')}</strong>.`}
             </p>
           </div>
 
@@ -469,7 +471,9 @@
               </div>
               <div class="info-item">
                 <span class="info-label">Disetujui Oleh (Tanda Tangan Digital)</span>
-                <span class="info-val" style="color:var(--success);">✅ ${poRow.ManagementApprovalBy || 'Direktur'} (${approvedDate})</span>
+                ${isApproved
+                  ? `<span class="info-val" style="color:var(--success);">✅ ${poRow.ManagementApprovalBy || 'Direktur'} (${approvedDate})</span>`
+                  : `<span class="info-val" style="color:var(--danger, #c0392b);">Belum disetujui (status: ${poRow.Status || 'Draft'})</span>`}
               </div>
             </div>
           </div>
