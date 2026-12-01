@@ -326,7 +326,7 @@ function setupLoginSearch() {
 // Link sidebar #lnkTraining membawa tiket sekali pakai (berlaku 2 menit) dari fin_sso_ticket, ditukar SmartFin
 // jadi sesi SmartFin. Tiket diperbarui berkala & setelah diklik, jadi link selalu siap dipakai. Tanpa sesi /
 // gagal ambil tiket -> link biasa ke halaman Training (login manual).
-const SF_TRAINING_URL = 'https://rovansyahriza-crv.github.io/SmartFin-BIMA/';
+const SF_TRAINING_URL = 'https://fin.fusion4app.com/';
 let sfTicketTimer = null;
 async function refreshTrainingLink() {
   const a = document.getElementById('lnkTraining');
@@ -2753,7 +2753,7 @@ async function submitRFQ() {
     const data = hasilRfq.undangan || [];
 
     for (const inv of data) {
-      const link = `https://rovansyahriza-crv.github.io/SMMS-BIMA/rfq-quote.html?rfq=${inv.rfqid}&vendor=${inv.vendorid}`;
+      const link = `https://smms.fusion4app.com/rfq-quote.html?rfq=${inv.rfqid}&vendor=${inv.vendorid}`;
       try {
         await fetch(RFQ_EMAIL_URL, {
           method: "POST",
@@ -3721,7 +3721,7 @@ async function approveVendorSelection(rfqVendorId) {
 async function sendRfqApprovalEmailToVendor(info, approverName) {
   if (!info) return;
   const noRFQ = info.norfq || '';
-  const link = `https://rovansyahriza-crv.github.io/SMMS-BIMA/rfq-confirm.html?rfq=${info.rfqid}&vendor=${info.vendorid}`;
+  const link = `https://smms.fusion4app.com/rfq-confirm.html?rfq=${info.rfqid}&vendor=${info.vendorid}`;
   approverName = approverName || currentUser?.nama || 'Management';
 
   // 1. Email ke Vendor Terpilih
