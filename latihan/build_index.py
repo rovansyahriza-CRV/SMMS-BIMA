@@ -9,7 +9,7 @@ def fix(m):
     return f'{attr}={q}../{val}{q}'
 s = re.sub(r'\b(src|href)=(["\'])([^"\']+)\2', fix, s)
 # 2. supabase-js asli -> mesin latihan (yang kedua dihapus), heartbeat dihapus
-V = '4'  # naikkan kalau file latihan-*.js berubah (supaya browser tidak pakai cache lama)
+V = '5'  # naikkan kalau file latihan-*.js berubah (supaya browser tidak pakai cache lama)
 engine = (f'<script src="latihan-config.js?v={V}"></script>' + nl +
           f'  <script src="latihan-engine.js?v={V}"></script>' + nl +
           f'  <script src="latihan-ref.js?v={V}"></script>' + nl +
@@ -52,6 +52,7 @@ s = s.replace('</head>', css + '</head>', 1)
 banner = ('<div id="latihanBanner"><b>MODE LATIHAN</b><span>Transaksi fiktif · tidak tersambung ke SMMS asli · login: nama + kode latihan dari SmartFin</span><span class="lb-status"></span>'
           '<button type="button" onclick="LATIHAN.reload(true).then(()=>{if(typeof loadCurrentCategory===\'function\')loadCurrentCategory();if(typeof loadApprovalList===\'function\')loadApprovalList();if(typeof loadRequestTableData===\'function\')loadRequestTableData();})">↻ Muat ulang data</button></div>' + nl)
 s = re.sub(r'(<body[^>]*>)', lambda m: m.group(1) + nl + banner, s, count=1)
-s = s.replace('</body>', '<script>LATIHAN.updateBanner(); LATIHAN.reload(true);</script>' + nl + '</body>', 1)
+s = s.replace('</body>', f'<script src="latihan-tugas.js?v={V}"></script>' + nl +
+              '<script>LATIHAN.updateBanner(); LATIHAN.reload(true);</script>' + nl + '</body>', 1)
 open(sys.argv[2], 'w', encoding='utf-8', newline='').write(s)
 print('ok')

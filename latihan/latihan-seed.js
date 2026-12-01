@@ -114,6 +114,7 @@
         j = await res.json();
       } catch (e) { return { error: 'Tidak bisa menghubungi Google Sheet latihan. Cek internet lalu coba lagi.' }; }
       if (!j || j.ok !== true) return { error: (j && j.message) || 'Kode latihan salah.' };
+      try { sessionStorage.setItem('latihan_kode', String(p.p_password || '').trim().toUpperCase()); } catch (e) {}
     } else if (String(p.p_password) !== String(window.LATIHAN_PASSWORD)) {
       return { error: 'Password Trainer Latihan salah.' };
     }
@@ -153,7 +154,7 @@
         ItemDescription: String(it.ItemDescription || ''), QTY: Math.round(Number(it.QTY) || 0), UNIT: it.UNIT || '',
         Duration: tanpaDurasi ? null : (Number(it.Duration) || null), DurUnit: tanpaDurasi ? '' : (it.DurUnit || ''),
         Purpose: h.purpose || '', ExpectedDate: /^\d{4}-\d{2}-\d{2}$/.test(h.expectedDate || '') ? h.expectedDate : null,
-        CostType: h.costType || null, CostFunction: h.costFunction || null, Status: 'Menunggu Review', RequestBy: a.nama,
+        CostType: h.costType || null, CostFunction: h.costFunction || null, Status: 'Menunggu Review', RequestBy: a.nama, PemohonId: a.id,
         RefNo: ref, created_at: now };
     });
     await L.persist('request_approval', [{ RefNo: ref, ProjectID: proj, Area: area, CurrentLevel: 'Review', CreatedAt: now }], 'buat request ' + ref);
@@ -187,6 +188,8 @@
     const appr = T.request_approval.find((x) => x.RefNo === p.p_refno);
     if (!appr) return { status: 'NOT_FOUND', message: 'Data approval request tidak ditemukan.' };
     if (!['Review', 'Approval'].includes(appr.CurrentLevel)) return { status: 'DONE', message: `Request ini sudah selesai diproses (${appr.CurrentLevel}).` };
+    if (a.peserta && String(appr.Latihan_Untuk || '') !== String(a.resultId))
+      return { status: 'NO_ACCESS', message: 'Request ini bukan bagian tugas review Anda.' };
     if (!bolehProses(a, appr.CurrentLevel, appr.ProjectID, appr.Area))
       return { status: 'NO_ACCESS', message: `Anda tidak punya wewenang ${appr.CurrentLevel} request proyek ${appr.ProjectID || '-'}.` };
     const now = new Date().toISOString();
@@ -199,6 +202,20 @@
     const rows = T.request.filter((r) => r.RefNo === appr.RefNo).map((r) => ({ ID: r.ID, Status: status }));
     if (rows.length) await L.persist('request', rows, 'status ' + appr.RefNo + ' → ' + status);
     return { status: 'OK', currentLevel: level, statusRequest: status, wasReview };
+  };
+
+  // ---------- Tampilan per peserta ----------
+  // Peserta: menu Request hanya menampilkan request miliknya + 4 request review untuknya;
+  // antrean Approval hanya berisi 4 request review itu (request sendiri tidak bisa disetujui sendiri).
+  // Trainer Latihan melihat semuanya.
+  L.akunAktif = () => { try { const u = JSON.parse(sessionStorage.getItem('bima_user') || 'null'); return u ? akunById(u.id) : null; } catch (e) { return null; } };
+  L.viewFilter = (table, rows) => {
+    const a = L.akunAktif();
+    if (!a || !a.peserta) return rows;
+    const rid = String(a.resultId), me = String(a.id);
+    if (table === 'request') return rows.filter((r) => String(r.PemohonId || '') === me || String(r.Latihan_Untuk || '') === rid);
+    if (table === 'request_approval') return rows.filter((r) => String(r.Latihan_Untuk || '') === rid);
+    return rows;
   };
 
   window.LATIHAN_AKUN = AKUN;

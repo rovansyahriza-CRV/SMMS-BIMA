@@ -113,6 +113,8 @@ window.LATIHAN = (function () {
       }
       await reload(false);
       let rows = clone(T[table] || []);
+      // Peserta hanya melihat request miliknya + paket review untuknya (lihat latihan-seed.js).
+      if (typeof window.LATIHAN.viewFilter === 'function') rows = window.LATIHAN.viewFilter(table, rows);
       rows = applyFilters(rows, st.f);
       st.order.forEach(([c, asc]) => rows.sort((a, b) => (a[c] > b[c] ? 1 : a[c] < b[c] ? -1 : 0) * (asc ? 1 : -1)));
       if (st.limit != null) rows = rows.slice(0, st.limit);

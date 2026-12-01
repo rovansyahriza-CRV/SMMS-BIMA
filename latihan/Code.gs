@@ -48,6 +48,7 @@ var MAX_ROWS_PER_CALL = 300;
 
 function onOpen() {
   SpreadsheetApp.getUi().createMenu('Latihan SMMS')
+    .addItem('Hitung nilai semua peserta', 'hitungSemua')
     .addItem('Reset data latihan', 'resetData')
     .addItem('Isi ulang data referensi', 'refillRef')
     .addItem('Siapkan tab (setup)', 'setup')
@@ -170,12 +171,12 @@ function loadRef_() {
 
 function resetData() {
   var ui = SpreadsheetApp.getUi();
-  var ok = ui.alert('Reset data latihan', 'Semua transaksi latihan peserta akan dihapus. Lanjutkan?', ui.ButtonSet.YES_NO);
+  var ok = ui.alert('Reset data latihan', 'Semua transaksi latihan, soal, dan nilai praktik peserta akan dihapus (daftar peserta tetap). Pastikan nilai sudah diambil ke SmartFin. Lanjutkan?', ui.ButtonSet.YES_NO);
   if (ok !== ui.Button.YES) return;
   var lock = LockService.getScriptLock(); lock.waitLock(20000);
   try {
     var ss = SpreadsheetApp.getActive();
-    Object.keys(TABLES).concat([LOG_SHEET]).forEach(function (name) {
+    Object.keys(TABLES).concat([LOG_SHEET, SOAL_SHEET, NILAI_SHEET]).forEach(function (name) {
       var sh = ss.getSheetByName(name);
       if (sh && sh.getLastRow() > 1) sh.deleteRows(2, sh.getLastRow() - 1);
     });
@@ -198,12 +199,36 @@ function doGet(e) {
 function doPost(e) {
   try {
     var body = JSON.parse(e.postData.contents || '{}');
-    if (body.action === 'login') {
-      var rid = String(body.result_id || '').trim(), kode = String(body.kode || '').trim().toUpperCase();
-      var p = pesertaRows_(SpreadsheetApp.getActive()).filter(function (x) { return x.result_id === rid; })[0];
-      if (!p) return json_({ ok: false, message: 'Peserta tidak terdaftar. Minta trainer mengirim ulang daftar peserta.' });
-      if (!kode || p.kode.toUpperCase() !== kode) return json_({ ok: false, message: 'Kode latihan salah. Lihat kode di menu Training SmartFin Anda.' });
-      return json_({ ok: true, nama: p.nama });
+    if (body.action === 'login' || body.action === 'tugas' || body.action === 'selesai') {
+      var ssP = SpreadsheetApp.getActive(), p;
+      try { p = cariPeserta_(ssP, body, true); }
+      catch (eP) { return json_({ ok: false, message: eP.message === 'Kode latihan salah.' ? 'Kode latihan salah. Lihat kode di menu Training SmartFin Anda.' : eP.message }); }
+      var lkP = LockService.getScriptLock(); lkP.waitLock(25000);
+      try {
+        var soal = ensureSoal_(ssP, p);   // soal + 4 request review dibuat saat pertama kali
+        if (body.action === 'login') return json_({ ok: true, nama: p.nama });
+        if (body.action === 'tugas') {
+          tandaiMulai_(ssP, p);
+          var nv = nilaiPeserta_(ssP, p);
+          return json_({ ok: true, nama: p.nama, soal: soalTampil_(soal), status: nv.status,
+            rapor: nv.status === 'SELESAI' ? nv : null });
+        }
+        return json_({ ok: true, rapor: selesai_(ssP, p) });
+      } finally { lkP.releaseLock(); }
+    }
+    if (body.action === 'nilai') {
+      if (String(body.key || '') !== adminKey_()) return json_({ ok: false, message: 'Kunci SmartFin salah. Salin dari tab _config di Sheet latihan.' });
+      var ssN = SpreadsheetApp.getActive(), sid = String(body.session_id || '').trim(), lkN = LockService.getScriptLock(); lkN.waitLock(25000);
+      try {
+        var dataN = tablesById_(ssN);
+        var list = pesertaRows_(ssN).filter(function (x) { return x.session_id === sid; }).map(function (x) {
+          var h = nilaiPeserta_(ssN, x, dataN, true);
+          return { result_id: h.result_id, nama: h.nama, nilai: h.nilai, tugas1: h.tugas1, tugas2: h.tugas2, status: h.status,
+                   mulai: h.mulai || '', selesai: h.selesai || '', detail: h.detail };
+        });
+        log_(ssN, 'SmartFin', 'Ambil nilai praktik sesi ' + sid + ' (' + list.length + ' peserta)');
+        return json_({ ok: true, peserta: list });
+      } finally { lkN.releaseLock(); }
     }
     if (body.action === 'peserta') {
       if (String(body.key || '') !== adminKey_()) return json_({ ok: false, message: 'Kunci SmartFin salah. Salin dari tab _config di Sheet latihan.' });
@@ -285,6 +310,347 @@ function log_(ss, akun, aksi) {
 
 function json_(o) {
   return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
+}
+
+// ===================== SOAL & PENILAIAN OTOMATIS (Modul SMMS 2) =====================
+// Setiap peserta mendapat:
+//   Tugas 1 — membuat 1 request sesuai soal (varian berbeda antar peserta).
+//   Tugas 2 — memeriksa 4 request "Pemohon Simulasi" di menu Approval: 2 benar (harus disetujui
+//             sampai Direktur), 2 jebakan (harus ditolak dengan alasan).
+// Nilai praktik = 50% Tugas 1 + 50% Tugas 2 (0–100). Soal & paket disimpan di tab "soal";
+// nilai (live / dibekukan saat peserta klik "Selesai") di tab "nilai".
+var SOAL_SHEET = 'soal';
+var SOAL_COLS = ['result_id', 'nama', 'dibuat', 'soal_json'];
+var NILAI_SHEET = 'nilai';
+var NILAI_COLS = ['result_id', 'nama', 'session_id', 'nilai_praktik', 'tugas1', 'tugas2', 'status', 'mulai', 'selesai', 'dihitung', 'detail_json'];
+var PESERTA_ID_BASE = 80000000;
+var GROUP_TABLE = { Material: 'material', Consumables: 'consumables', Tools: 'tools', HeavyEquipment: 'heavyEquipment', ServiceOrder: 'serviceOrder' };
+
+// Varian Tugas 1. items: [ItemGroup, [ID kandidat katalog], [qty min, qty maks], durasi sewa (Tools)].
+var VARIAN_T1 = [
+  { scope: 'CLIENT', proj: '015', cost: 'DIRECT', wo: 'WO-001-PHM', fungsi: 'Mechanical Construction',
+    items: [['Consumables', [3, 4], [10, 40]], ['Consumables', [1, 2, 5], [20, 60]]],
+    keperluan: 'Pengelasan dan perbaikan support pipa area Tanjung Batu', kunci: ['las', 'support'] },
+  { scope: 'CLIENT', proj: '015', cost: 'INDIRECT', fungsi: 'HSE',
+    items: [['Consumables', [64, 61], [5, 20]], ['Material', [70, 72], [4, 12]]],
+    keperluan: 'Kebutuhan APD dan pengaman area kerja K3', kunci: ['apd', 'k3'] },
+  { scope: 'INTERNAL', proj: '904', cost: 'OVERHEAD', fungsi: 'Procurement / Purchasing',
+    items: [['Consumables', [68, 71], [5, 15]], ['Consumables', [73], [6, 24]]],
+    keperluan: 'Stok pantry kantor procurement bulan ini', kunci: ['pantry'] },
+  { scope: 'CLIENT', proj: '015', cost: 'DIRECT', wo: 'WO-001', fungsi: 'Mechanical Construction',
+    items: [['Tools', [62, 63], [1, 3], [7, 30]], ['Consumables', [3], [10, 30]]],
+    keperluan: 'Sewa mesin las untuk pekerjaan perbaikan pipa', kunci: ['sewa', 'las'] },
+  { scope: 'INTERNAL', proj: '905', cost: 'OVERHEAD', fungsi: 'QAC',
+    items: [['Material', [76, 78], [2, 10]]],
+    keperluan: 'Peralatan uji mutu beton untuk tim QAC', kunci: ['uji', 'beton'] }
+];
+
+function rng_(seed) {
+  var s = (Math.abs(Math.floor(seed)) * 2654435761) % 4294967296 || 123456789;
+  return function () { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; };
+}
+function pick_(r, arr) { return arr[Math.floor(r() * arr.length) % arr.length]; }
+function between_(r, a, b) { return a + Math.floor(r() * (b - a + 1)); }
+function ymd_(d) { return Utilities.formatDate(d, 'Asia/Makassar', 'yyyy-MM-dd'); }
+function addDays_(d, n) { var x = new Date(d.getTime()); x.setDate(x.getDate() + n); return x; }
+function tglIndo_(s) {
+  var b = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'], p = String(s || '').split('-');
+  return p.length === 3 ? (Number(p[2]) + ' ' + b[Number(p[1]) - 1] + ' ' + p[0]) : String(s || '');
+}
+function lower_(v) { return String(v === null || v === undefined ? '' : v).toLowerCase().trim(); }
+
+// Data referensi aktif (tab ref_* bila terisi, selain itu REF_DATA bawaan).
+function refData_() {
+  var r = loadRef_(), out = {};
+  Object.keys(REF_DATA).forEach(function (k) { out[k] = (r[k] && r[k].length) ? r[k] : REF_DATA[k]; });
+  return out;
+}
+function katalog_(ref, group, id) {
+  var list = ref[GROUP_TABLE[group]] || [];
+  for (var i = 0; i < list.length; i++) if (String(list[i].ID) === String(id)) return list[i];
+  return null;
+}
+function itemDesc_(it) { return ((it.Group ? '[' + it.Group + '] ' : '') + (it.Specification || '') + (it.Size ? ' (' + it.Size + ')' : '')).trim(); }
+function projOf_(ref, code) {
+  var p = (ref.projects || []).filter(function (x) { return String(x.code) === String(code); })[0];
+  return p || { code: code, name: code };
+}
+function deptWo_(ref, fungsi) {
+  var w = (ref.workorders || []).filter(function (x) {
+    return String(x.departemen) === String(fungsi) && String(projOf_(ref, x.projectCode).projectType).toUpperCase() === 'INTERNAL';
+  })[0];
+  return w ? String(w.number) : '';
+}
+
+function tabRows_(ss, name, cols) {
+  var sh = ss.getSheetByName(name);
+  if (!sh) {
+    sh = ss.insertSheet(name); sh.appendRow(cols); sh.setFrozenRows(1);
+    sh.getRange(1, 1, 1, cols.length).setFontWeight('bold').setBackground('#fde3d7');
+  }
+  var last = sh.getLastRow();
+  var vals = last > 1 ? sh.getRange(2, 1, last - 1, cols.length).getValues() : [];
+  return { sh: sh, rows: vals.map(function (v, i) { var o = { _row: i + 2 }; cols.forEach(function (c, j) { o[c] = v[j]; }); return o; }) };
+}
+function putRow_(t, cols, obj) {
+  var line = cols.map(function (c) { return obj[c] === undefined || obj[c] === null ? '' : obj[c]; });
+  var hit = t.rows.filter(function (x) { return String(x.result_id) === String(obj.result_id); })[0];
+  if (hit) t.sh.getRange(hit._row, 1, 1, cols.length).setNumberFormat('@').setValues([line]);
+  else { t.sh.appendRow(line); t.rows.push(Object.assign({ _row: t.sh.getLastRow() }, obj)); }
+}
+
+// ---------- membuat soal + paket review untuk 1 peserta (sekali saja) ----------
+function ensureSoal_(ss, p) {
+  var t = tabRows_(ss, SOAL_SHEET, SOAL_COLS);
+  var hit = t.rows.filter(function (x) { return String(x.result_id) === String(p.result_id); })[0];
+  if (hit) {
+    var s0 = JSON.parse(hit.soal_json || '{}');
+    // paket terhapus (misal setelah Reset data latihan) -> buat ulang paketnya saja
+    if (!paketAda_(ss, s0)) { s0.t2 = buatPaket_(ss, p, refData_(), new Date()); putRow_(t, SOAL_COLS, { result_id: p.result_id, nama: p.nama, dibuat: hit.dibuat, soal_json: JSON.stringify(s0) }); }
+    return s0;
+  }
+  var ref = refData_(), rid = Number(p.result_id), now = new Date(), r = rng_(rid * 97 + 13);
+  var v = VARIAN_T1[rid % VARIAN_T1.length];
+  var items = [];
+  v.items.forEach(function (spec) {
+    var ids = spec[1].filter(function (id) { return katalog_(ref, spec[0], id); });
+    if (!ids.length) return;
+    var it = katalog_(ref, spec[0], pick_(r, ids));
+    var x = { group: spec[0], id: String(it.ID), desc: itemDesc_(it), unit: String(it.Unit || ''), qty: between_(r, spec[2][0], spec[2][1]) };
+    if (spec[3]) { x.dur = between_(r, spec[3][0], spec[3][1]); x.durUnit = 'Hari'; }
+    items.push(x);
+  });
+  var pr = projOf_(ref, v.proj);
+  var soal = {
+    v: rid % VARIAN_T1.length,
+    t1: { scope: v.scope, proj: v.proj, projName: pr.name, cost: v.cost, wo: v.wo || '', woBase: v.wo ? '' : deptWo_(ref, v.fungsi),
+          fungsi: v.fungsi, items: items, tgl: ymd_(addDays_(now, 14)), keperluan: v.keperluan, kunci: v.kunci },
+    t2: buatPaket_(ss, p, ref, now)
+  };
+  putRow_(t, SOAL_COLS, { result_id: p.result_id, nama: p.nama, dibuat: Utilities.formatDate(now, 'Asia/Makassar', 'yyyy-MM-dd HH:mm:ss'), soal_json: JSON.stringify(soal) });
+  return soal;
+}
+
+function paketAda_(ss, soal) {
+  if (!soal || !soal.t2 || !soal.t2.length) return false;
+  var keys = keysOf_(ss, 'request_approval');
+  return soal.t2.every(function (x) { return keys.indexOf(String(x.ref)) >= 0; });
+}
+function keysOf_(ss, table) {
+  var sh = ss.getSheetByName(table);
+  if (!sh || sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues().map(function (x) { return String(x[0]); });
+}
+
+// 2 request benar + 2 jebakan (dipilih dari 4 jenis), urutan acak per peserta.
+function buatPaket_(ss, p, ref, now) {
+  var rid = Number(p.result_id), r = rng_(rid * 31 + 7), today = ymd_(now);
+  var c = function (g, id) { return katalog_(ref, g, id) || { ID: id, Group: g, Specification: g + ' #' + id, Size: '', Unit: 'ea' }; };
+  var benar = [
+    { jenis: 'BENAR', pemohon: 'Andi Saputra (Simulasi)', proj: '015', cost: 'DIRECT', wo: 'WO-001-PHM', fungsi: 'Mechanical Construction',
+      group: 'Consumables', item: c('Consumables', pick_(r, [1, 2, 3])), qty: between_(r, 10, 30), tgl: ymd_(addDays_(now, 10)), purpose: 'Material habis pakai pekerjaan pipa' },
+    { jenis: 'BENAR', pemohon: 'Rina Wulandari (Simulasi)', proj: '904', cost: 'OVERHEAD', woBase: 'WO-904-LOG', fungsi: 'Logistics & Distribution',
+      group: 'Material', item: c('Material', 72), qty: between_(r, 5, 15), tgl: ymd_(addDays_(now, 12)), purpose: 'Perlengkapan gudang logistik' }
+  ];
+  var jebakan = [
+    { jenis: 'WO_SALAH', pemohon: 'Budi Hartono (Simulasi)', proj: '015', cost: 'DIRECT', wo: 'WO-014-IND', fungsi: 'Mechanical Construction',
+      group: 'Consumables', item: c('Consumables', 61), qty: between_(r, 10, 20), tgl: ymd_(addDays_(now, 9)), purpose: 'APD pekerjaan pipa',
+      kunci: ['wo', '014', 'project', 'proyek'], salah: 'WO-014-IND milik project 014, bukan project 015' },
+
+    { jenis: 'BIAYA_SALAH', pemohon: 'Dedi Kurniawan (Simulasi)', proj: '015', cost: 'DIRECT', wo: 'WO-001', fungsi: 'Mechanical Construction',
+      group: 'Consumables', item: c('Consumables', pick_(r, [68, 71])), qty: between_(r, 5, 10), tgl: ymd_(addDays_(now, 7)), purpose: 'Stok pantry kantor HO',
+      kunci: ['pantry', 'kantor', 'overhead', 'direct', 'non-project', 'non project'], salah: 'Kebutuhan pantry kantor dibebankan ke project client (Direct), seharusnya Non-Project / Overhead' },
+    { jenis: 'GROUP_SALAH', pemohon: 'Sari Pratiwi (Simulasi)', proj: '015', cost: 'DIRECT', wo: 'WO-001-PHM', fungsi: 'Mechanical Construction',
+      group: 'Material', item: c('Tools', pick_(r, [93, 98])), qty: 1, tgl: ymd_(addDays_(now, 8)), purpose: 'Mesin las untuk fabrikasi',
+      kunci: ['group', 'kelompok', 'kategori', 'tools', 'material'], salah: 'Mesin las masuk kategori Tools, bukan Material' },
+    { jenis: 'QTY_TIDAK_WAJAR', pemohon: 'Joko Susilo (Simulasi)', proj: '015', cost: 'DIRECT', wo: 'WO-001-PHM', fungsi: 'Mechanical Construction',
+      group: 'Consumables', item: c('Consumables', 64), qty: 900, tgl: ymd_(addDays_(now, 6)), purpose: 'Masker untuk 5 orang pekerja selama 1 minggu',
+      kunci: ['qty', 'jumlah', 'wajar', 'banyak', 'berlebih', '900'], salah: 'Jumlah 900 kotak tidak wajar untuk 5 orang selama 1 minggu' }
+  ];
+  // pilih 2 jebakan berbeda
+  var a = Math.floor(r() * 4), b = (a + 1 + Math.floor(r() * 3)) % 4;
+  var paket = benar.concat([jebakan[a], jebakan[b]]);
+  for (var i = paket.length - 1; i > 0; i--) { var j = Math.floor(r() * (i + 1)); var tmp = paket[i]; paket[i] = paket[j]; paket[j] = tmp; }
+
+  var keys = keysOf_(ss, 'request_approval'), ymd = today.replace(/-/g, ''), year = today.slice(0, 4);
+  var reqRows = [], apprRows = [], out = [];
+  paket.forEach(function (x, i) {
+    var n = 5000 + ((rid * 4 + i) % 4900), ref;
+    do { ref = 'BIMA/REQ/' + ymd + '-' + n; n = 5000 + ((n - 5000 + 7) % 4900); } while (keys.indexOf(ref) >= 0);
+    keys.push(ref);
+    var wo = x.wo || (x.woBase + '-' + year + '-' + String(900 + i).slice(-3));
+    var nowIso = new Date().toISOString();
+    apprRows.push({ RefNo: ref, ProjectID: x.proj, Area: null, CurrentLevel: 'Review', CreatedAt: nowIso, Latihan_Untuk: String(rid) });
+    reqRows.push({ ID: 900000000 + rid * 100 + i * 10, DATE_REQUEST: today, PROJECTID: Number(x.proj), Area: null, WO_NO: wo,
+      ItemGroup: x.group, ItemID: Number(x.item.ID) || null, ItemDescription: itemDesc_(x.item), QTY: x.qty, UNIT: String(x.item.Unit || ''),
+      Duration: null, DurUnit: '', Purpose: x.purpose, ExpectedDate: x.tgl, CostType: x.cost, CostFunction: x.fungsi,
+      Status: 'Menunggu Review', RequestBy: x.pemohon, PemohonId: 0, Latihan_Untuk: String(rid), RefNo: ref, created_at: nowIso });
+    out.push({ ref: ref, jenis: x.jenis, benar: x.jenis === 'BENAR', kunci: x.kunci || [], salah: x.salah || '' });
+  });
+  upsert_(ss, 'request_approval', TABLES.request_approval, apprRows);
+  upsert_(ss, 'request', TABLES.request, reqRows);
+  return out;
+}
+
+// ---------- penilaian ----------
+function tablesById_(ss) {
+  var all = loadAll_();
+  return { request: all.request || [], appr: all.request_approval || [] };
+}
+function nilaiT1_(soal, rows, rid, nama) {
+  var mine = rows.filter(function (x) {
+    return String(x.PemohonId) === String(PESERTA_ID_BASE + rid) || (!x.PemohonId && !x.Latihan_Untuk && String(x.RequestBy) === String(nama));
+  });
+  var byRef = {};
+  mine.forEach(function (x) { (byRef[x.RefNo] = byRef[x.RefNo] || []).push(x); });
+  var refs = Object.keys(byRef);
+  if (!refs.length) return { nilai: 0, ref: '', rincian: [{ label: 'Membuat request sesuai soal', poin: 0, maks: 100, ket: 'Belum ada request yang dikirim' }], jumlah: 0 };
+  var best = null;
+  refs.forEach(function (ref) { var s = skorRequest_(soal.t1, byRef[ref]); s.ref = ref; if (!best || s.nilai > best.nilai) best = s; });
+  var extra = Math.min(10, (refs.length - 1) * 5);
+  if (extra) best.rincian.push({ label: 'Request berlebih', poin: -extra, maks: 0, ket: refs.length + ' request dikirim (soal minta 1)' });
+  best.nilai = Math.max(0, best.nilai - extra);
+  best.jumlah = refs.length;
+  return best;
+}
+function skorRequest_(s, rows) {
+  var f = rows[0], R = [], add = function (label, ok, maks, ket) { var p = ok === true ? maks : (typeof ok === 'number' ? ok : 0); R.push({ label: label, poin: p, maks: maks, ket: ket }); return p; };
+  var total = 0;
+  total += add('Project / Divisi', String(Number(f.PROJECTID)) === String(Number(s.proj)), 15, 'Diisi ' + (f.PROJECTID || '-') + ', seharusnya ' + s.proj);
+  total += add('Jenis biaya', String(f.CostType || '').toUpperCase() === s.cost, 10, 'Diisi ' + (f.CostType || '-') + ', seharusnya ' + s.cost);
+  total += add('Fungsi / bidang biaya', String(f.CostFunction || '') === s.fungsi, 10, 'Diisi ' + (f.CostFunction || '-') + ', seharusnya ' + s.fungsi);
+  var wo = String(f.WO_NO || ''), woOk;
+  if (s.cost === 'DIRECT') woOk = wo === s.wo;
+  else if (s.cost === 'INDIRECT') woOk = !!s.woBase && wo.indexOf(s.woBase + '-') === 0 && /-\d{4}-\d{3}-/.test(wo.slice(s.woBase.length)) && wo.slice(-(s.proj.length + 1)) === '-' + s.proj;
+  else woOk = !!s.woBase && wo.indexOf(s.woBase + '-') === 0 && /^-\d{4}-\d{3}$/.test(wo.slice(s.woBase.length));
+  total += add('No. WO', woOk, 15, 'Diisi ' + (wo || '-') + ', seharusnya ' + (s.wo || (s.woBase + '-… (otomatis dari Fungsi)')));
+  var n = s.items.length || 1, pItem = 0, pQty = 0, ketItem = [], ketQty = [], dipakai = {};
+  s.items.forEach(function (e) {
+    var hit = rows.filter(function (x) {
+      return !dipakai[x.ID] && (String(x.ItemID) === String(e.id) || lower_(x.ItemDescription) === lower_(e.desc)) && String(x.ItemGroup) === e.group;
+    })[0];
+    if (!hit) { ketItem.push('tidak ada: ' + e.desc); ketQty.push('-'); return; }
+    dipakai[hit.ID] = true;
+    pItem += 20 / n;
+    var qOk = Number(hit.QTY) === Number(e.qty) && lower_(hit.UNIT) === lower_(e.unit);
+    var dOk = !e.dur || (Number(hit.Duration) === Number(e.dur) && lower_(hit.DurUnit) === lower_(e.durUnit));
+    if (qOk && dOk) pQty += 15 / n;
+    else ketQty.push(e.desc + ': diisi ' + hit.QTY + ' ' + (hit.UNIT || '') + (e.dur ? ', durasi ' + (hit.Duration || '-') + ' ' + (hit.DurUnit || '') : '') +
+      ', seharusnya ' + e.qty + ' ' + e.unit + (e.dur ? ', durasi ' + e.dur + ' ' + e.durUnit : ''));
+  });
+  var lebih = rows.length - Object.keys(dipakai).length;
+  if (lebih > 0) { pItem = Math.max(0, pItem - 3 * lebih); ketItem.push(lebih + ' item tidak diminta soal'); }
+  total += add('Item sesuai katalog', Math.round(pItem), 20, ketItem.join('; ') || 'Semua item benar');
+  total += add('Qty, satuan & durasi', Math.round(pQty), 15, ketQty.filter(function (k) { return k !== '-'; }).join('; ') || (pQty ? 'Semua benar' : '-'));
+  total += add('Tanggal dibutuhkan', String(f.ExpectedDate || '').slice(0, 10) === s.tgl, 5, 'Diisi ' + (f.ExpectedDate || '-') + ', seharusnya ' + s.tgl);
+  var pur = lower_(f.Purpose), kena = s.kunci.filter(function (k) { return pur.indexOf(k) >= 0; }).length;
+  total += add('Keperluan', kena === s.kunci.length ? 10 : (kena ? 5 : 0), 10, kena === s.kunci.length ? 'Sesuai' : 'Kurang sesuai soal: "' + s.keperluan + '"');
+  return { nilai: Math.round(total), rincian: R };
+}
+function nilaiT2_(soal, appr) {
+  var R = [], total = 0, tiap = 100 / (soal.t2.length || 1), diproses = 0;
+  soal.t2.forEach(function (x) {
+    var a = appr.filter(function (y) { return String(y.RefNo) === String(x.ref); })[0] || {};
+    var lvl = String(a.CurrentLevel || 'Review'), p = 0, ket;
+    if (lvl !== 'Review') diproses++;
+    if (x.benar) {
+      if (lvl === 'Approved') { p = tiap; ket = 'Benar: disetujui sampai Direktur'; }
+      else if (lvl === 'Approval') { p = tiap / 2; ket = 'Baru di-review, belum disetujui Direktur'; }
+      else if (lvl === 'Rejected') ket = 'Request ini benar, tapi ditolak';
+      else ket = 'Belum diproses';
+    } else {
+      var alasan = lower_(a.RejectReason);
+      if (lvl === 'Rejected') {
+        var cocok = x.kunci.some(function (k) { return alasan.indexOf(k) >= 0; });
+        p = alasan.length < 10 ? tiap * 0.6 : (cocok ? tiap : tiap * 0.8);
+        ket = 'Ditolak' + (alasan.length < 10 ? ' (alasan terlalu singkat)' : (cocok ? ' dengan alasan tepat' : ' (alasan kurang tepat: ' + x.salah + ')'));
+      } else if (lvl === 'Approved' || lvl === 'Approval') ket = 'Jebakan lolos: ' + x.salah;
+      else ket = 'Belum diproses (seharusnya ditolak: ' + x.salah + ')';
+    }
+    total += p;
+    R.push({ label: x.ref + (x.benar ? ' · benar' : ' · jebakan'), poin: Math.round(p), maks: Math.round(tiap), ket: ket });
+  });
+  return { nilai: Math.round(total), rincian: R, diproses: diproses };
+}
+function hitung_(ss, p, data) {
+  var soal = ensureSoal_(ss, p), rid = Number(p.result_id);
+  data = data || tablesById_(ss);
+  var t1 = nilaiT1_(soal, data.request, rid, p.nama), t2 = nilaiT2_(soal, data.appr);
+  return { result_id: String(p.result_id), nama: p.nama, session_id: p.session_id,
+           nilai: Math.round(t1.nilai * 0.5 + t2.nilai * 0.5), tugas1: t1.nilai, tugas2: t2.nilai,
+           mulai_aksi: t1.jumlah > 0 || t2.diproses > 0,
+           detail: { tugas1: { judul: 'Tugas 1 · Membuat request', nilai: t1.nilai, ref: t1.ref || '', rincian: t1.rincian },
+                     tugas2: { judul: 'Tugas 2 · Review & approval', nilai: t2.nilai, rincian: t2.rincian } } };
+}
+
+// Nilai satu peserta: beku bila sudah "Selesai", selain itu dihitung langsung.
+function nilaiPeserta_(ss, p, data, simpan) {
+  var t = tabRows_(ss, NILAI_SHEET, NILAI_COLS);
+  var row = t.rows.filter(function (x) { return String(x.result_id) === String(p.result_id); })[0];
+  if (row && row.status === 'SELESAI' && row.detail_json) {
+    return { result_id: String(p.result_id), nama: p.nama, session_id: p.session_id, nilai: Number(row.nilai_praktik), tugas1: Number(row.tugas1),
+             tugas2: Number(row.tugas2), status: 'SELESAI', mulai: String(row.mulai || ''), selesai: String(row.selesai || ''), detail: JSON.parse(row.detail_json) };
+  }
+  var h = hitung_(ss, p, data);
+  h.status = h.mulai_aksi ? 'BERJALAN' : 'BELUM';
+  h.mulai = row ? String(row.mulai || '') : ''; h.selesai = '';
+  if (simpan) putRow_(t, NILAI_COLS, { result_id: h.result_id, nama: h.nama, session_id: h.session_id, nilai_praktik: h.nilai, tugas1: h.tugas1, tugas2: h.tugas2,
+    status: h.status, mulai: h.mulai, selesai: '', dihitung: Utilities.formatDate(new Date(), 'Asia/Makassar', 'yyyy-MM-dd HH:mm:ss'), detail_json: JSON.stringify(h.detail) });
+  return h;
+}
+function tandaiMulai_(ss, p) {
+  var t = tabRows_(ss, NILAI_SHEET, NILAI_COLS);
+  var row = t.rows.filter(function (x) { return String(x.result_id) === String(p.result_id); })[0];
+  if (row && row.mulai) return;
+  putRow_(t, NILAI_COLS, { result_id: p.result_id, nama: p.nama, session_id: p.session_id, status: 'BELUM',
+    mulai: Utilities.formatDate(new Date(), 'Asia/Makassar', 'yyyy-MM-dd HH:mm:ss') });
+}
+function selesai_(ss, p) {
+  var h = hitung_(ss, p), t = tabRows_(ss, NILAI_SHEET, NILAI_COLS), now = Utilities.formatDate(new Date(), 'Asia/Makassar', 'yyyy-MM-dd HH:mm:ss');
+  var row = t.rows.filter(function (x) { return String(x.result_id) === String(p.result_id); })[0];
+  if (row && row.status === 'SELESAI') return nilaiPeserta_(ss, p);
+  putRow_(t, NILAI_COLS, { result_id: h.result_id, nama: h.nama, session_id: h.session_id, nilai_praktik: h.nilai, tugas1: h.tugas1, tugas2: h.tugas2,
+    status: 'SELESAI', mulai: row ? row.mulai : '', selesai: now, dihitung: now, detail_json: JSON.stringify(h.detail) });
+  log_(ss, p.nama, 'SELESAI praktik · nilai ' + h.nilai);
+  h.status = 'SELESAI'; h.mulai = row ? String(row.mulai || '') : ''; h.selesai = now;
+  return h;
+}
+
+// Teks soal untuk panel "Tugas Saya" (tanpa kunci jawaban paket review).
+function soalTampil_(soal) {
+  var s = soal.t1, biaya = { DIRECT: 'Direct', INDIRECT: 'Indirect', OVERHEAD: 'Overhead' }[s.cost];
+  var woTeks = s.cost === 'DIRECT' ? s.wo : 'otomatis dari Fungsi (' + s.woBase + '-…' + (s.cost === 'INDIRECT' ? '-' + s.proj : '') + ')';
+  return {
+    tugas1: { judul: 'Tugas 1 · Buat 1 request', baris: [
+      ['Lingkup', s.scope === 'INTERNAL' ? 'Non-Project · ' + s.proj + ' ' + s.projName : 'Project client · ' + s.proj + ' ' + s.projName],
+      s.scope === 'INTERNAL' ? null : ['Jenis biaya', biaya],
+      ['Fungsi / bidang biaya', s.fungsi],
+      ['No. WO', woTeks],
+      ['Item', s.items.map(function (e) { return e.desc + ' — ' + e.qty + ' ' + e.unit + (e.dur ? ', sewa ' + e.dur + ' ' + e.durUnit : ''); }).join('\n')],
+      ['Tanggal dibutuhkan', tglIndo_(s.tgl)],
+      ['Keperluan', s.keperluan]
+    ].filter(Boolean), catatan: 'Kirim 1 request saja. Request berlebih mengurangi nilai.' },
+    tugas2: { judul: 'Tugas 2 · Periksa ' + soal.t2.length + ' request di menu Approval', baris: [
+      ['Request', soal.t2.map(function (x) { return x.ref; }).join('\n')],
+      ['Yang dicek', 'Buka detail (▸) tiap request. Cek: WO sesuai project, kategori item benar, keperluan sesuai jenis biaya (project vs kantor), jumlah wajar untuk keperluannya'],
+      ['Keputusan', 'Request benar: setujui sampai Direktur (Review lalu Approval). Request salah: tolak dan tulis alasannya.']
+    ], catatan: 'Keputusan tidak bisa dibatalkan. Periksa dengan teliti sebelum klik.' }
+  };
+}
+
+function cariPeserta_(ss, body, butuhKode) {
+  var rid = String(body.result_id || '').trim(), kode = String(body.kode || '').trim().toUpperCase();
+  var p = pesertaRows_(ss).filter(function (x) { return x.result_id === rid; })[0];
+  if (!p) throw new Error('Peserta tidak terdaftar. Minta trainer mengirim ulang daftar peserta.');
+  if (butuhKode && (!kode || p.kode.toUpperCase() !== kode)) throw new Error('Kode latihan salah.');
+  return p;
+}
+
+// Menu trainer: hitung & tulis nilai semua peserta ke tab "nilai".
+function hitungSemua() {
+  var ss = SpreadsheetApp.getActive(), data = tablesById_(ss), n = 0;
+  pesertaRows_(ss).forEach(function (p) { nilaiPeserta_(ss, p, data, true); n++; });
+  SpreadsheetApp.getUi().alert('Nilai ' + n + ' peserta dihitung. Lihat tab "nilai".');
 }
 
 // Data referensi awal (dibuat otomatis oleh build_ref.py dari ref-data.json).
