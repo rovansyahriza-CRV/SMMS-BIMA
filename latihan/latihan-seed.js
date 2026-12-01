@@ -160,7 +160,15 @@
     await L.persist('request', rows, 'buat request ' + ref + ' (' + rows.length + ' item)');
     return { status: 'OK', refNo: ref, items: rows.length, requestBy: a.nama };
   };
-  RPC.request_set_report = { status: 'OK' };
+  // PDF report request: disimpan di browser ini saja (blob URL), tidak ke Drive / Sheet.
+  const REPORT = {};
+  const pasangReport = () => T.request.forEach((r) => { if (REPORT[r.RefNo]) r.ReportURL = REPORT[r.RefNo]; });
+  RPC.request_set_report = (p) => {
+    const u = (window.__latihanFiles || {})[p.p_file_id];
+    if (u) { REPORT[p.p_refno] = u; pasangReport(); }
+    return { status: 'OK' };
+  };
+  L.afterReload = pasangReport;
   RPC.request_sinkron_status = { status: 'OK' };
 
   // ---------- Review / Approval (meniru public.request_proses) ----------

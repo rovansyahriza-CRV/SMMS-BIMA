@@ -9,7 +9,7 @@ def fix(m):
     return f'{attr}={q}../{val}{q}'
 s = re.sub(r'\b(src|href)=(["\'])([^"\']+)\2', fix, s)
 # 2. supabase-js asli -> mesin latihan (yang kedua dihapus), heartbeat dihapus
-V = '3'  # naikkan kalau file latihan-*.js berubah (supaya browser tidak pakai cache lama)
+V = '4'  # naikkan kalau file latihan-*.js berubah (supaya browser tidak pakai cache lama)
 engine = (f'<script src="latihan-config.js?v={V}"></script>' + nl +
           f'  <script src="latihan-engine.js?v={V}"></script>' + nl +
           f'  <script src="latihan-ref.js?v={V}"></script>' + nl +
@@ -19,9 +19,15 @@ assert s.count(cdn) >= 1
 s = s.replace(cdn, engine, 1).replace(cdn, '')
 s = re.sub(r'<script src="\.\./supabase-heartbeat\.js[^"]*"></script>\s*', '', s)
 # 3. Upload Drive diganti tiruan (sebelum app.js)
+# PDF/foto tidak dikirim ke Drive: disimpan sementara di browser (blob URL) supaya tetap bisa dibuka.
 stub = ('<script>/* MODE LATIHAN: tidak upload ke Google Drive */' + nl +
-        'window.uploadToDrive = async () => ({ fileId: "latihan-" + Date.now(), url: "" });' + nl +
-        'window.uploadReportPdfToDrive = async () => ({ fileId: "latihan-" + Date.now(), url: "" });</script>' + nl)
+        '(function () { window.__latihanFiles = {};' + nl +
+        '  function simpan(blob) { var id = "latihan-" + Date.now() + "-" + Math.random().toString(36).slice(2, 7);' + nl +
+        '    var u = ""; try { u = URL.createObjectURL(blob); } catch (e) {} window.__latihanFiles[id] = u;' + nl +
+        '    return { fileId: id, url: u, directUrl: u, viewUrl: u, webViewLink: u }; }' + nl +
+        '  window.uploadToDrive = async function (category, fileName, mimeType, blob) { return simpan(blob); };' + nl +
+        '  window.uploadReportPdfToDrive = async function (blob) { return simpan(blob); };' + nl +
+        '})();</script>' + nl)
 s = re.sub(r'(<script src="\.\./app\.js)', stub.replace('\\', '\\\\') + r'\1', s, count=1)
 # 3b. Petunjuk akun di layar login
 hint = ('<p>Pilih nama karyawan dan masukkan password</p>' + nl +

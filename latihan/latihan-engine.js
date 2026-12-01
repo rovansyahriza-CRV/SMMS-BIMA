@@ -42,6 +42,7 @@ window.LATIHAN = (function () {
         });
         // Peserta sesi training (dikirim trainer dari SmartFin; tanpa kode).
         if (typeof window.LATIHAN.applyPeserta === 'function') window.LATIHAN.applyPeserta(j.peserta || []);
+        if (typeof window.LATIHAN.afterReload === 'function') window.LATIHAN.afterReload();
         // Data referensi (project, WO, fungsi, katalog) yang bisa diedit trainer di tab ref_* Sheet.
         if (j.ref && typeof window.LATIHAN.applyRef === 'function') {
           try { window.LATIHAN.applyRef(j.ref); } catch (e) { console.warn('[LATIHAN] data referensi Sheet tidak valid:', e); }
