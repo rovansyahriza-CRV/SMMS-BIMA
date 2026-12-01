@@ -7,25 +7,24 @@
   const ts = (d) => `2026-11-${String(d).padStart(2, '0')}T08:00:00+08:00`;
   const today = () => new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10); // WITA
 
-  // ---------- Akun latihan (password: LATIHAN_PASSWORD) ----------
-  // Peran: Pemohon (PIC REQ), Reviewer (Author RR = semua project), Direktur (Author AR = semua project).
-  // Type = project tugas default pemohon (015).
-  const AKUN = [];
-  for (let i = 1; i <= 12; i++) {
-    const n = String(i).padStart(2, '0');
-    AKUN.push({ id: 7100 + i, nama: `Pemohon Latihan ${n}`, kualifikasi: 'Site Engineer', dept: 'Mechanical Construction', pic: 'REQ', author: '', type: '015' });
-  }
-  for (let i = 1; i <= 6; i++) {
-    const n = String(i).padStart(2, '0');
-    AKUN.push({ id: 7200 + i, nama: `Reviewer Latihan ${n}`, kualifikasi: 'Project Control', dept: 'Project Control', pic: '', author: 'RR', type: '' });
-  }
-  for (let i = 1; i <= 3; i++) {
-    const n = String(i).padStart(2, '0');
-    AKUN.push({ id: 7300 + i, nama: `Direktur Latihan ${n}`, kualifikasi: 'Direktur', dept: 'Board of Directors', pic: '', author: 'AR', type: '' });
-  }
-  AKUN.push({ id: 7399, nama: 'Trainer Latihan', kualifikasi: 'Trainer', dept: 'Project Control', pic: 'REQ', author: 'RR, AR', type: '015' });
-  const akunRows = () => AKUN.map((a) => ({ Id: a.id, NamaPersonnel: a.nama, Kualifikasi: a.kualifikasi, Departemen: a.dept,
+  // ---------- Akun ----------
+  // 1) Trainer Latihan (password: LATIHAN_PASSWORD) — untuk demo & pengecekan trainer.
+  // 2) Peserta sesi training SmartFin — dikirim trainer dari SmartFin ke tab "peserta" di Google Sheet.
+  //    Login pakai nama sendiri + kode latihan (dicek oleh Sheet). Semua peran Modul 2: REQ, RR, AR.
+  const AKUN = [{ id: 7399, nama: 'Trainer Latihan', kualifikasi: 'Trainer', dept: 'Project Control', pic: 'REQ', author: 'RR, AR', type: '015' }];
+  const PESERTA_BASE = 80000000;
+  let PESERTA = [];
+  const pesertaAkun = () => PESERTA.map((x) => ({ id: PESERTA_BASE + Number(x.result_id), resultId: Number(x.result_id), nama: String(x.nama || ''),
+    kualifikasi: 'Peserta Training', dept: '', pic: 'REQ', author: 'RR, AR', type: '015', peserta: true }));
+  const semuaAkun = () => AKUN.concat(pesertaAkun());
+  const akunRows = () => semuaAkun().map((a) => ({ Id: a.id, NamaPersonnel: a.nama, Kualifikasi: a.kualifikasi, Departemen: a.dept,
     Type: a.type, IsActive: true, QrCodeId: 'LAT' + a.id }));
+  let fungsiRows = [];
+  const rebuildKaryawan = () => { T.karyawanTbl = akunRows().concat(fungsiRows); };
+  L.applyPeserta = function (list) {
+    PESERTA = (Array.isArray(list) ? list : []).filter((x) => x && x.result_id && x.nama);
+    rebuildKaryawan();
+  };
 
   // ---------- Data referensi: project, WO, fungsi/bidang biaya, katalog ----------
   // Sumber: latihan-ref.js (salinan sebagian data SMMS asli). Kalau tab ref_* di Google Sheet terisi,
@@ -54,10 +53,10 @@
     });
     // Daftar Fungsi / bidang biaya di form = Departemen karyawan aktif -> baris "fungsi" (tidak bisa login).
     const depts = (ref.departemen || []).map((d) => teks(typeof d === 'object' ? d.Departemen : d)).filter(Boolean);
-    if (depts.length) T.karyawanTbl = akunRows().concat(depts.map((d, i) => ({ Id: 9000 + i, NamaPersonnel: '(Fungsi) ' + d,
-      Kualifikasi: '', Departemen: d, Type: '', IsActive: true, QrCodeId: null })));
+    if (depts.length) { fungsiRows = depts.map((d, i) => ({ Id: 9000 + i, NamaPersonnel: '(Fungsi) ' + d,
+      Kualifikasi: '', Departemen: d, Type: '', IsActive: true, QrCodeId: null })); rebuildKaryawan(); }
   };
-  T.karyawanTbl = akunRows();
+  rebuildKaryawan();
   L.applyRef(window.LATIHAN_REF || {});
 
   // Nomor WO departemen (meniru public.op_generate_dept_ref): <WO dept>-<tahun>-<urut 3 digit>[-<project>]
@@ -80,8 +79,8 @@
     ItemDescription: desc, QTY: qty, UNIT: unit, ExpectedDate: '2026-12-15', Status: st, RequestBy: by, DATE_REQUEST: d, Purpose: purpose,
     created_at: d + 'T09:00:00+08:00' });
   T.request = [
-    req(1, 'BIMA/REQ/20261127-0001', 'WO-001', '[Katup / Valve] Ball Valve (Kuningan/Stainless Steel) (Diameter 1/2 inci - 2 inci)', 'Material', 12, 'Ea', 'Disetujui', 'Pemohon Latihan 01', '2026-11-27', 'CONTOH — Penggantian valve line air Tanjung Batu'),
-    req(2, 'BIMA/REQ/20261128-0002', 'WO-001-PHM', '[Electrode] AWS E7016 / E7018 (Mild Steel) (3.2 mm)', 'Consumables', 40, 'kg', 'Menunggu Review', 'Pemohon Latihan 02', '2026-11-28', 'CONTOH — Pengelasan support pipa'),
+    req(1, 'BIMA/REQ/20261127-0001', 'WO-001', '[Katup / Valve] Ball Valve (Kuningan/Stainless Steel) (Diameter 1/2 inci - 2 inci)', 'Material', 12, 'Ea', 'Disetujui', 'Contoh Pemohon A', '2026-11-27', 'CONTOH — Penggantian valve line air Tanjung Batu'),
+    req(2, 'BIMA/REQ/20261128-0002', 'WO-001-PHM', '[Electrode] AWS E7016 / E7018 (Mild Steel) (3.2 mm)', 'Consumables', 40, 'kg', 'Menunggu Review', 'Contoh Pemohon B', '2026-11-28', 'CONTOH — Pengelasan support pipa'),
   ];
   T.request_approval = [
     { RefNo: 'BIMA/REQ/20261127-0001', ProjectID: '015', Area: null, CurrentLevel: 'Approved', CreatedAt: '2026-11-27T09:00:00+08:00' },
@@ -93,23 +92,38 @@
   L.snapshotSeed();
 
   // ---------- Login & sesi ----------
-  const akunById = (id) => AKUN.find((a) => String(a.id) === String(id));
+  const akunById = (id) => semuaAkun().find((a) => String(a.id) === String(id));
   const akunDariToken = (tok) => { const m = /^lat-(\d+)-/.exec(String(tok || '')); return m ? akunById(m[1]) : null; };
-  RPC.search_active_karyawan = (p) => {
-    const q = String(p.p_query || '').toLowerCase();
-    return AKUN.filter((a) => a.nama.toLowerCase().includes(q)).slice(0, 12).map((a) => ({ id: a.id, nama: a.nama }));
+  const userOf = (a) => ({ id: a.id, nama: a.nama, kualifikasi: a.kualifikasi, author: a.author, pic: a.pic });
+  RPC.search_active_karyawan = async (p) => {
+    await L.reload(false);
+    const q = String(p.p_query || '').toLowerCase().trim();
+    return semuaAkun().filter((a) => a.nama.toLowerCase().includes(q)).slice(0, 12).map((a) => ({ id: a.id, nama: a.nama }));
   };
-  RPC.fusion_login = (p) => {
+  RPC.fusion_login = async (p) => {
+    await L.reload(false);
     const a = akunById(p.p_id);
-    if (!a || String(p.p_password) !== String(window.LATIHAN_PASSWORD)) return { error: `ID atau password salah (password latihan: ${window.LATIHAN_PASSWORD}).` };
-    return { token: `lat-${a.id}-${Math.random().toString(36).slice(2, 10)}`, expiresAt: new Date(Date.now() + 8 * 3600e3).toISOString(),
-      user: { id: a.id, nama: a.nama, kualifikasi: a.kualifikasi, author: a.author, pic: a.pic } };
+    if (!a) return { error: 'Nama tidak terdaftar sebagai peserta latihan. Minta trainer mengirim ulang daftar peserta dari SmartFin.' };
+    if (a.peserta) {
+      const url = String(window.LATIHAN_SHEET_URL || '').trim();
+      if (!url) return { error: 'Google Sheet latihan belum diatur (latihan-config.js).' };
+      let j = null;
+      try {
+        const res = await window.__latihanFetch(url, { method: 'POST',
+          body: JSON.stringify({ action: 'login', result_id: a.resultId, kode: String(p.p_password || '').trim() }) });
+        j = await res.json();
+      } catch (e) { return { error: 'Tidak bisa menghubungi Google Sheet latihan. Cek internet lalu coba lagi.' }; }
+      if (!j || j.ok !== true) return { error: (j && j.message) || 'Kode latihan salah.' };
+    } else if (String(p.p_password) !== String(window.LATIHAN_PASSWORD)) {
+      return { error: 'Password Trainer Latihan salah.' };
+    }
+    return { token: `lat-${a.id}-${Math.random().toString(36).slice(2, 10)}`, expiresAt: new Date(Date.now() + 8 * 3600e3).toISOString(), user: userOf(a) };
   };
-  RPC.fusion_session_info = (p) => {
-    const a = akunDariToken(p.p_token);
+  RPC.fusion_session_info = async (p) => {
+    let a = akunDariToken(p.p_token);
+    if (!a) { await L.reload(true); a = akunDariToken(p.p_token); }
     if (!a) return { status: 'SESSION_EXPIRED', message: 'Sesi latihan habis, silakan login lagi.' };
-    return { status: 'OK', expiresAt: new Date(Date.now() + 8 * 3600e3).toISOString(),
-      user: { id: a.id, nama: a.nama, kualifikasi: a.kualifikasi, author: a.author, pic: a.pic } };
+    return { status: 'OK', expiresAt: new Date(Date.now() + 8 * 3600e3).toISOString(), user: userOf(a) };
   };
   RPC.fusion_logout = { status: 'OK' };
   RPC.fin_sso_ticket = { status: 'LATIHAN', message: 'Training & Sertifikat tidak tersedia di Mode Latihan.' };

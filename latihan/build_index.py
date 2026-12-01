@@ -9,7 +9,7 @@ def fix(m):
     return f'{attr}={q}../{val}{q}'
 s = re.sub(r'\b(src|href)=(["\'])([^"\']+)\2', fix, s)
 # 2. supabase-js asli -> mesin latihan (yang kedua dihapus), heartbeat dihapus
-V = '2'  # naikkan kalau file latihan-*.js berubah (supaya browser tidak pakai cache lama)
+V = '3'  # naikkan kalau file latihan-*.js berubah (supaya browser tidak pakai cache lama)
 engine = (f'<script src="latihan-config.js?v={V}"></script>' + nl +
           f'  <script src="latihan-engine.js?v={V}"></script>' + nl +
           f'  <script src="latihan-ref.js?v={V}"></script>' + nl +
@@ -26,8 +26,8 @@ s = re.sub(r'(<script src="\.\./app\.js)', stub.replace('\\', '\\\\') + r'\1', s
 # 3b. Petunjuk akun di layar login
 hint = ('<p>Pilih nama karyawan dan masukkan password</p>' + nl +
         '        <p style="margin-top:8px;padding:8px 12px;border-radius:10px;background:#FFF1EA;color:#9A3412;font-size:13px;line-height:1.5">'
-        '<b>Mode Latihan</b> — ketik <b>Pemohon</b>, <b>Reviewer</b>, <b>Direktur</b>, atau <b>Trainer</b> lalu pilih akunnya.<br>'
-        'Password semua akun: <b class="lbPassHint">latihan</b></p>')
+        '<b>Mode Latihan</b> — ketik <b>nama Anda</b> (peserta sesi training di SmartFin).<br>'
+        'Password = <b>kode latihan</b> di menu Training SmartFin Anda.</p>')
 assert '<p>Pilih nama karyawan dan masukkan password</p>' in s
 s = s.replace('<p>Pilih nama karyawan dan masukkan password</p>', hint, 1)
 # 4. Judul, banner, sembunyikan link ke sistem asli
@@ -43,10 +43,9 @@ css = ('<style>' + nl +
  'a.sidebar-nav-btn[href*="monitoring.html"],#lnkTraining{display:none!important}' + nl +
  '</style>' + nl)
 s = s.replace('</head>', css + '</head>', 1)
-banner = ('<div id="latihanBanner"><b>MODE LATIHAN</b><span>Transaksi fiktif · tidak tersambung ke SMMS asli · password semua akun: '
-          '<b id="lbPass">latihan</b></span><span class="lb-status"></span>'
+banner = ('<div id="latihanBanner"><b>MODE LATIHAN</b><span>Transaksi fiktif · tidak tersambung ke SMMS asli · login: nama + kode latihan dari SmartFin</span><span class="lb-status"></span>'
           '<button type="button" onclick="LATIHAN.reload(true).then(()=>{if(typeof loadCurrentCategory===\'function\')loadCurrentCategory();if(typeof loadApprovalList===\'function\')loadApprovalList();if(typeof loadRequestTableData===\'function\')loadRequestTableData();})">↻ Muat ulang data</button></div>' + nl)
 s = re.sub(r'(<body[^>]*>)', lambda m: m.group(1) + nl + banner, s, count=1)
-s = s.replace('</body>', '<script>document.getElementById("lbPass").textContent = window.LATIHAN_PASSWORD; document.querySelectorAll(".lbPassHint").forEach(function(e){e.textContent = window.LATIHAN_PASSWORD;}); LATIHAN.updateBanner(); LATIHAN.reload(true);</script>' + nl + '</body>', 1)
+s = s.replace('</body>', '<script>LATIHAN.updateBanner(); LATIHAN.reload(true);</script>' + nl + '</body>', 1)
 open(sys.argv[2], 'w', encoding='utf-8', newline='').write(s)
 print('ok')

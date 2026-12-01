@@ -10,6 +10,10 @@
  *       Who has access: Anyone
  *     Salin URL Web app (…/exec) ke latihan/latihan-config.js → LATIHAN_SHEET_URL.
  *
+ * Peserta: trainer menekan "Kirim peserta ke aplikasi latihan" di SmartFin (menu Training → Peserta).
+ *   SmartFin butuh URL Web App ini + Kunci SmartFin dari tab _config (diisi sekali di SmartFin).
+ *   Peserta login di aplikasi latihan dengan nama sendiri + kode latihan dari SmartFin.
+ *
  * Reset sebelum sesi training: buka Sheet → menu "Latihan SMMS" → "Reset data latihan".
  * Data transaksi di sini FIKTIF dan tidak terhubung ke database SMMS asli.
  *
@@ -37,6 +41,9 @@ var REF_TABS = {
   ref_serviceOrder: { key: 'serviceOrder', cols: ['ID', 'Group', 'Specification', 'Size', 'Unit'] }
 };
 var LOG_SHEET = '_log';
+var PESERTA_SHEET = 'peserta';
+var PESERTA_COLS = ['result_id', 'nama', 'session_id', 'module_no', 'kode', 'dikirim'];
+var CONFIG_SHEET = '_config';
 var MAX_ROWS_PER_CALL = 300;
 
 function onOpen() {
@@ -53,7 +60,62 @@ function setup() {
   var log = ss.getSheetByName(LOG_SHEET) || ss.insertSheet(LOG_SHEET);
   if (log.getLastRow() === 0) log.appendRow(['Waktu', 'Akun', 'Aksi']);
   log.setFrozenRows(1);
+  pesertaSheet_(ss);
+  showConfig_(ss);
   fillRef_(ss, false);
+}
+
+// Kunci tulis untuk SmartFin (disimpan di Script Properties, ditampilkan di tab _config untuk disalin trainer).
+function adminKey_() {
+  var props = PropertiesService.getScriptProperties();
+  var k = props.getProperty('LATIHAN_KEY');
+  if (!k) { k = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '').slice(0, 8); props.setProperty('LATIHAN_KEY', k); }
+  return k;
+}
+function showConfig_(ss) {
+  var sh = ss.getSheetByName(CONFIG_SHEET) || ss.insertSheet(CONFIG_SHEET);
+  sh.clear();
+  sh.getRange(1, 1, 4, 2).setValues([
+    ['Kunci SmartFin', adminKey_()],
+    ['Dipakai di', 'SmartFin → Training → Peserta → "Kirim peserta ke aplikasi latihan" → Pengaturan'],
+    ['URL Web App', 'Deploy → Manage deployments → salin URL …/exec'],
+    ['Catatan', 'Jangan bagikan kunci ini ke peserta. Kunci dipakai SmartFin untuk mengirim daftar peserta.']]);
+  sh.getRange('A1:A4').setFontWeight('bold');
+  sh.getRange('B1').setNumberFormat('@').setFontFamily('Courier New');
+  sh.autoResizeColumns(1, 2);
+}
+function pesertaSheet_(ss) {
+  var sh = ss.getSheetByName(PESERTA_SHEET) || ss.insertSheet(PESERTA_SHEET);
+  if (sh.getLastRow() === 0) {
+    sh.appendRow(PESERTA_COLS); sh.setFrozenRows(1);
+    sh.getRange(1, 1, 1, PESERTA_COLS.length).setFontWeight('bold').setBackground('#fde3d7');
+    sh.getRange('A:F').setNumberFormat('@');
+  }
+  return sh;
+}
+function pesertaRows_(ss) {
+  var sh = ss.getSheetByName(PESERTA_SHEET);
+  if (!sh || sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, PESERTA_COLS.length).getDisplayValues().map(function (r) {
+    return { result_id: String(r[0]).trim(), nama: String(r[1]).trim(), session_id: String(r[2]).trim(), module_no: String(r[3]).trim(), kode: String(r[4]).trim() };
+  }).filter(function (x) { return x.result_id && x.nama; });
+}
+// Ganti daftar peserta satu sesi (dari SmartFin).
+function savePeserta_(ss, body) {
+  var sid = String(body.session_id || '').trim();
+  if (!sid) throw new Error('session_id kosong');
+  var list = (Array.isArray(body.peserta) ? body.peserta : []).slice(0, 200).map(function (p) {
+    return [String(p.result_id || '').trim(), String(p.nama || '').trim().slice(0, 120), sid, String(body.module_no || '').trim(),
+            String(p.kode || '').trim().toUpperCase(), Utilities.formatDate(new Date(), 'Asia/Makassar', 'yyyy-MM-dd HH:mm:ss')];
+  }).filter(function (r) { return r[0] && r[1] && r[4]; });
+  var sh = pesertaSheet_(ss);
+  var keep = pesertaRows_(ss).filter(function (x) { return x.session_id !== sid; }).map(function (x) {
+    return [x.result_id, x.nama, x.session_id, x.module_no, x.kode, ''];
+  });
+  if (sh.getLastRow() > 1) sh.deleteRows(2, sh.getLastRow() - 1);
+  var all = keep.concat(list);
+  if (all.length) sh.getRange(2, 1, all.length, PESERTA_COLS.length).setNumberFormat('@').setValues(all);
+  return list.length;
 }
 
 function refillRef() {
@@ -125,7 +187,10 @@ function doGet(e) {
   var action = (e && e.parameter && e.parameter.action) || 'load';
   try {
     if (action === 'ping') return json_({ ok: true });
-    if (action === 'load') return json_({ ok: true, tables: loadAll_(), ref: loadRef_() });
+    if (action === 'load') return json_({ ok: true, tables: loadAll_(), ref: loadRef_(),
+      peserta: pesertaRows_(SpreadsheetApp.getActive()).map(function (x) {   // tanpa kode
+        return { result_id: x.result_id, nama: x.nama, session_id: x.session_id, module_no: x.module_no };
+      }) });
     return json_({ ok: false, message: 'Aksi tidak dikenal' });
   } catch (err) { return json_({ ok: false, message: String(err) }); }
 }
@@ -133,6 +198,22 @@ function doGet(e) {
 function doPost(e) {
   try {
     var body = JSON.parse(e.postData.contents || '{}');
+    if (body.action === 'login') {
+      var rid = String(body.result_id || '').trim(), kode = String(body.kode || '').trim().toUpperCase();
+      var p = pesertaRows_(SpreadsheetApp.getActive()).filter(function (x) { return x.result_id === rid; })[0];
+      if (!p) return json_({ ok: false, message: 'Peserta tidak terdaftar. Minta trainer mengirim ulang daftar peserta.' });
+      if (!kode || p.kode.toUpperCase() !== kode) return json_({ ok: false, message: 'Kode latihan salah. Lihat kode di menu Training SmartFin Anda.' });
+      return json_({ ok: true, nama: p.nama });
+    }
+    if (body.action === 'peserta') {
+      if (String(body.key || '') !== adminKey_()) return json_({ ok: false, message: 'Kunci SmartFin salah. Salin dari tab _config di Sheet latihan.' });
+      var lk = LockService.getScriptLock(); lk.waitLock(20000);
+      try {
+        var ss0 = SpreadsheetApp.getActive(), n = savePeserta_(ss0, body);
+        log_(ss0, 'SmartFin', 'Kirim ' + n + ' peserta sesi ' + body.session_id);
+        return json_({ ok: true, saved: n });
+      } finally { lk.releaseLock(); }
+    }
     if (body.action !== 'upsert') return json_({ ok: false, message: 'Aksi tidak dikenal' });
     var cfg = TABLES[body.table];
     if (!cfg) return json_({ ok: false, message: 'Tabel tidak diizinkan: ' + body.table });
