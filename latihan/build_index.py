@@ -9,9 +9,11 @@ def fix(m):
     return f'{attr}={q}../{val}{q}'
 s = re.sub(r'\b(src|href)=(["\'])([^"\']+)\2', fix, s)
 # 2. supabase-js asli -> mesin latihan (yang kedua dihapus), heartbeat dihapus
-engine = ('<script src="latihan-config.js?v=1"></script>' + nl +
-          '  <script src="latihan-engine.js?v=1"></script>' + nl +
-          '  <script src="latihan-seed.js?v=1"></script>')
+V = '2'  # naikkan kalau file latihan-*.js berubah (supaya browser tidak pakai cache lama)
+engine = (f'<script src="latihan-config.js?v={V}"></script>' + nl +
+          f'  <script src="latihan-engine.js?v={V}"></script>' + nl +
+          f'  <script src="latihan-ref.js?v={V}"></script>' + nl +
+          f'  <script src="latihan-seed.js?v={V}"></script>')
 cdn = '<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>'
 assert s.count(cdn) >= 1
 s = s.replace(cdn, engine, 1).replace(cdn, '')
@@ -21,6 +23,13 @@ stub = ('<script>/* MODE LATIHAN: tidak upload ke Google Drive */' + nl +
         'window.uploadToDrive = async () => ({ fileId: "latihan-" + Date.now(), url: "" });' + nl +
         'window.uploadReportPdfToDrive = async () => ({ fileId: "latihan-" + Date.now(), url: "" });</script>' + nl)
 s = re.sub(r'(<script src="\.\./app\.js)', stub.replace('\\', '\\\\') + r'\1', s, count=1)
+# 3b. Petunjuk akun di layar login
+hint = ('<p>Pilih nama karyawan dan masukkan password</p>' + nl +
+        '        <p style="margin-top:8px;padding:8px 12px;border-radius:10px;background:#FFF1EA;color:#9A3412;font-size:13px;line-height:1.5">'
+        '<b>Mode Latihan</b> — ketik <b>Pemohon</b>, <b>Reviewer</b>, <b>Direktur</b>, atau <b>Trainer</b> lalu pilih akunnya.<br>'
+        'Password semua akun: <b class="lbPassHint">latihan</b></p>')
+assert '<p>Pilih nama karyawan dan masukkan password</p>' in s
+s = s.replace('<p>Pilih nama karyawan dan masukkan password</p>', hint, 1)
 # 4. Judul, banner, sembunyikan link ke sistem asli
 s = re.sub(r'<title>([^<]*)</title>', r'<title>LATIHAN · \1</title>', s, count=1)
 css = ('<style>' + nl +
@@ -34,10 +43,10 @@ css = ('<style>' + nl +
  'a.sidebar-nav-btn[href*="monitoring.html"],#lnkTraining{display:none!important}' + nl +
  '</style>' + nl)
 s = s.replace('</head>', css + '</head>', 1)
-banner = ('<div id="latihanBanner"><b>MODE LATIHAN</b><span>Data fiktif · tidak tersambung ke SMMS asli · password semua akun: '
+banner = ('<div id="latihanBanner"><b>MODE LATIHAN</b><span>Transaksi fiktif · tidak tersambung ke SMMS asli · password semua akun: '
           '<b id="lbPass">latihan</b></span><span class="lb-status"></span>'
           '<button type="button" onclick="LATIHAN.reload(true).then(()=>{if(typeof loadCurrentCategory===\'function\')loadCurrentCategory();if(typeof loadApprovalList===\'function\')loadApprovalList();if(typeof loadRequestTableData===\'function\')loadRequestTableData();})">↻ Muat ulang data</button></div>' + nl)
 s = re.sub(r'(<body[^>]*>)', lambda m: m.group(1) + nl + banner, s, count=1)
-s = s.replace('</body>', '<script>document.getElementById("lbPass").textContent = window.LATIHAN_PASSWORD; LATIHAN.updateBanner(); LATIHAN.reload(true);</script>' + nl + '</body>', 1)
+s = s.replace('</body>', '<script>document.getElementById("lbPass").textContent = window.LATIHAN_PASSWORD; document.querySelectorAll(".lbPassHint").forEach(function(e){e.textContent = window.LATIHAN_PASSWORD;}); LATIHAN.updateBanner(); LATIHAN.reload(true);</script>' + nl + '</body>', 1)
 open(sys.argv[2], 'w', encoding='utf-8', newline='').write(s)
 print('ok')

@@ -1,6 +1,6 @@
 // =====================================================================================
 // SMMS-BIMA — MODE LATIHAN: data awal & logika server tiruan (Modul SMMS 2: Request & Approval)
-// Semua nama, project, dan angka di sini FIKTIF.
+// Akun & transaksi di sini FIKTIF. Project, WO, fungsi & katalog = salinan data SMMS (latihan-ref.js).
 // =====================================================================================
 (function () {
   const L = window.LATIHAN, T = L.T, RPC = L.RPC;
@@ -8,86 +8,84 @@
   const today = () => new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10); // WITA
 
   // ---------- Akun latihan (password: LATIHAN_PASSWORD) ----------
-  // Peran: Pemohon (PIC REQ), Reviewer (Author RR-101), Direktur (Author AR-101).
+  // Peran: Pemohon (PIC REQ), Reviewer (Author RR = semua project), Direktur (Author AR = semua project).
+  // Type = project tugas default pemohon (015).
   const AKUN = [];
   for (let i = 1; i <= 12; i++) {
     const n = String(i).padStart(2, '0');
-    AKUN.push({ id: 7100 + i, nama: `Pemohon Latihan ${n}`, kualifikasi: 'Site Engineer', dept: 'Mechanical Construction', pic: 'REQ', author: '', type: '101' });
+    AKUN.push({ id: 7100 + i, nama: `Pemohon Latihan ${n}`, kualifikasi: 'Site Engineer', dept: 'Mechanical Construction', pic: 'REQ', author: '', type: '015' });
   }
   for (let i = 1; i <= 6; i++) {
     const n = String(i).padStart(2, '0');
-    AKUN.push({ id: 7200 + i, nama: `Reviewer Latihan ${n}`, kualifikasi: 'Project Control', dept: 'Project Control', pic: '', author: 'RR-101', type: '101' });
+    AKUN.push({ id: 7200 + i, nama: `Reviewer Latihan ${n}`, kualifikasi: 'Project Control', dept: 'Project Control', pic: '', author: 'RR', type: '' });
   }
   for (let i = 1; i <= 3; i++) {
     const n = String(i).padStart(2, '0');
-    AKUN.push({ id: 7300 + i, nama: `Direktur Latihan ${n}`, kualifikasi: 'Direktur', dept: 'Direksi', pic: '', author: 'AR-101', type: '' });
+    AKUN.push({ id: 7300 + i, nama: `Direktur Latihan ${n}`, kualifikasi: 'Direktur', dept: 'Board of Directors', pic: '', author: 'AR', type: '' });
   }
-  AKUN.push({ id: 7399, nama: 'Trainer Latihan', kualifikasi: 'Trainer', dept: 'IT', pic: 'REQ', author: 'RR-101, AR-101', type: '101' });
-
-  T.karyawanTbl = AKUN.map((a) => ({ Id: a.id, NamaPersonnel: a.nama, Kualifikasi: a.kualifikasi, Departemen: a.dept,
+  AKUN.push({ id: 7399, nama: 'Trainer Latihan', kualifikasi: 'Trainer', dept: 'Project Control', pic: 'REQ', author: 'RR, AR', type: '015' });
+  const akunRows = () => AKUN.map((a) => ({ Id: a.id, NamaPersonnel: a.nama, Kualifikasi: a.kualifikasi, Departemen: a.dept,
     Type: a.type, IsActive: true, QrCodeId: 'LAT' + a.id }));
 
-  // ---------- Katalog Master Resources ----------
-  T.material = [
-    { ID: 101, Group: 'Pipa', Specification: 'Pipa Carbon Steel SCH 40 ASTM A106 Gr.B', Size: '2"', Unit: 'Batang', created_at: ts(2) },
-    { ID: 102, Group: 'Pipa', Specification: 'Pipa Carbon Steel SCH 40 ASTM A106 Gr.B', Size: '4"', Unit: 'Batang', created_at: ts(2) },
-    { ID: 103, Group: 'Pipa', Specification: 'Pipa Galvanis Medium', Size: '1"', Unit: 'Batang', created_at: ts(3) },
-    { ID: 104, Group: 'Fitting', Specification: 'Elbow 90° LR Butt Weld A234 WPB', Size: '2"', Unit: 'Pcs', created_at: ts(3) },
-    { ID: 105, Group: 'Fitting', Specification: 'Flange WN RF 150# A105', Size: '4"', Unit: 'Pcs', created_at: ts(4) },
-    { ID: 106, Group: 'Plat', Specification: 'Plat Besi Hitam SS400', Size: '6 mm x 4\' x 8\'', Unit: 'Lembar', created_at: ts(4) },
-    { ID: 107, Group: 'Kabel', Specification: 'Kabel NYY 4 Core', Size: '4 x 16 mm²', Unit: 'Meter', created_at: ts(5) },
-    { ID: 108, Group: 'Besi Beton', Specification: 'Besi Beton Ulir BJTS 420', Size: 'D16', Unit: 'Batang', created_at: ts(6) },
-  ];
-  T.consumables = [
-    { ID: 201, Group: 'Elektroda', Specification: 'Elektroda Las E7018', Size: '3.2 mm', Unit: 'Kg', created_at: ts(2) },
-    { ID: 202, Group: 'Elektroda', Specification: 'Elektroda Las E6013', Size: '2.6 mm', Unit: 'Kg', created_at: ts(2) },
-    { ID: 203, Group: 'Gas', Specification: 'Gas Oksigen', Size: '6 m³', Unit: 'Tabung', created_at: ts(3) },
-    { ID: 204, Group: 'APD', Specification: 'Sarung Tangan Las Kulit', Size: 'All size', Unit: 'Pasang', created_at: ts(3) },
-    { ID: 205, Group: 'APD', Specification: 'Masker Respirator N95', Size: '-', Unit: 'Box', created_at: ts(4) },
-    { ID: 206, Group: 'Batu Gerinda', Specification: 'Batu Gerinda Potong', Size: '4"', Unit: 'Pcs', created_at: ts(5) },
-  ];
-  T.heavyEquipment = [
-    { ID: 301, Group: 'Excavator', Specification: 'Standard Crawler (Pekerjaan Tanah/Civil)', Size: '20 Ton', Unit: 'Hari', created_at: ts(2) },
-    { ID: 302, Group: 'Crane', Specification: 'Mobile Crane', Size: '25 Ton', Unit: 'Hari', created_at: ts(3) },
-    { ID: 303, Group: 'Dump Truck', Specification: 'Dump Truck 6 Roda', Size: '8 m³', Unit: 'Hari', created_at: ts(4) },
-  ];
-  T.tools = [
-    { ID: 401, Group: 'Gerinda', Specification: 'Gerinda Tangan Listrik', Size: '4"', Unit: 'Unit', created_at: ts(2) },
-    { ID: 402, Group: 'Mesin Las', Specification: 'Mesin Las Inverter', Size: '200 A', Unit: 'Unit', created_at: ts(3) },
-    { ID: 403, Group: 'Genset', Specification: 'Genset Silent', Size: '20 kVA', Unit: 'Unit', created_at: ts(4) },
-    { ID: 404, Group: 'Scaffolding', Specification: 'Scaffolding Frame Set', Size: '1.7 m', Unit: 'Set', created_at: ts(5) },
-  ];
-  T.serviceOrder = [
-    { ID: 501, Group: 'Jasa NDT', Specification: 'Radiography Test (RT) Sambungan Las', Size: '-', Unit: 'Joint', created_at: ts(2) },
-    { ID: 502, Group: 'Sewa Alat + Operator', Specification: 'Sewa Crane 25 Ton termasuk Operator', Size: '25 Ton', Unit: 'Hari', created_at: ts(3) },
-    { ID: 503, Group: 'Jasa Kalibrasi', Specification: 'Kalibrasi Pressure Gauge', Size: '-', Unit: 'Unit', created_at: ts(4) },
-  ];
+  // ---------- Data referensi: project, WO, fungsi/bidang biaya, katalog ----------
+  // Sumber: latihan-ref.js (salinan sebagian data SMMS asli). Kalau tab ref_* di Google Sheet terisi,
+  // isinya menimpa data ini (trainer bisa tambah/ubah item tanpa ubah kode).
+  const KATALOG = ['material', 'consumables', 'tools', 'heavyEquipment', 'serviceOrder'];
+  const kosong = (v) => v === '' || v === undefined || v === null;
+  const teks = (v) => (kosong(v) ? '' : String(v).trim());
+  const kodeProj = (v) => { const t = teks(v); return /^\d{1,2}$/.test(t) ? t.padStart(3, '0') : t; }; // 14 -> "014"
+  L.applyRef = function (ref) {
+    if (!ref) return;
+    KATALOG.forEach((t) => {
+      const rows = (ref[t] || []).filter((r) => !kosong(r.ID) && !kosong(r.Group));
+      if (rows.length) T[t] = rows.map((r) => ({ ID: /^\d+$/.test(teks(r.ID)) ? Number(r.ID) : teks(r.ID), Group: teks(r.Group),
+        Specification: kosong(r.Specification) ? null : teks(r.Specification), Size: kosong(r.Size) ? null : teks(r.Size),
+        Unit: kosong(r.Unit) ? null : teks(r.Unit), created_at: ts(1) }));
+    });
+    const projs = (ref.projects || []).filter((p) => !kosong(p.code));
+    if (projs.length) RPC.op_list_projects_public = projs.map((p) => ({ id: 'p-' + kodeProj(p.code), code: kodeProj(p.code), name: teks(p.name),
+      client: teks(p.client), divisi: teks(p.divisi), projectType: teks(p.projectType).toUpperCase() || 'CLIENT', status: teks(p.status).toUpperCase() || 'ACTIVE' }));
+    const wos = (ref.workorders || []).filter((w) => !kosong(w.number) && !kosong(w.projectCode));
+    if (wos.length) RPC.op_list_work_orders_public = wos.map((w) => {
+      const code = kodeProj(w.projectCode), pr = (RPC.op_list_projects_public || []).find((p) => p.code === code) || {};
+      return { id: 'w-' + teks(w.number), number: teks(w.number), title: teks(w.title), projectId: 'p-' + code, projectCode: code,
+        projectName: pr.name || code, projectType: pr.projectType || '', status: teks(w.status).toUpperCase() || 'APPROVED',
+        woKind: teks(w.woKind).toUpperCase() || 'DIRECT', departemen: teks(w.departemen) };
+    });
+    // Daftar Fungsi / bidang biaya di form = Departemen karyawan aktif -> baris "fungsi" (tidak bisa login).
+    const depts = (ref.departemen || []).map((d) => teks(typeof d === 'object' ? d.Departemen : d)).filter(Boolean);
+    if (depts.length) T.karyawanTbl = akunRows().concat(depts.map((d, i) => ({ Id: 9000 + i, NamaPersonnel: '(Fungsi) ' + d,
+      Kualifikasi: '', Departemen: d, Type: '', IsActive: true, QrCodeId: null })));
+  };
+  T.karyawanTbl = akunRows();
+  L.applyRef(window.LATIHAN_REF || {});
 
-  // ---------- Project & Work Order ----------
-  RPC.op_list_projects_public = [
-    { id: 1, code: '101', name: 'PT Contoh Energi — Piping Maintenance (LATIHAN)', status: 'ACTIVE', projectType: 'CLIENT' },
-    { id: 2, code: '102', name: 'PT Contoh Mineral — Civil Works (LATIHAN)', status: 'ACTIVE', projectType: 'CLIENT' },
-    { id: 9, code: '905', name: 'Operation', status: 'ACTIVE', projectType: 'INTERNAL', divisi: 'Operation' },
-  ];
-  RPC.op_list_work_orders_public = [
-    { id: 11, number: 'WO-001', title: 'Penggantian Line Pipa 4" Area A', projectId: 1, projectName: '101 — PT Contoh Energi', projectCode: '101', status: 'APPROVED', woKind: 'DIRECT', departemen: 'Mechanical Construction' },
-    { id: 12, number: 'WO-002', title: 'Pondasi Pipe Rack', projectId: 1, projectName: '101 — PT Contoh Energi', projectCode: '101', status: 'APPROVED', woKind: 'DIRECT', departemen: 'Civil Construction' },
-    { id: 13, number: 'WO-101-IND', title: 'Indirect Project 101 (tim, site office, mob-demob)', projectId: 1, projectName: '101 — PT Contoh Energi', projectCode: '101', status: 'APPROVED', woKind: 'INDIRECT' },
-    { id: 21, number: 'WO-905-LOG', title: 'Overhead Logistik', projectId: 9, projectName: '905 — Operation', projectCode: '905', status: 'APPROVED', woKind: 'OVERHEAD', departemen: 'Logistik' },
-  ];
-  RPC.op_generate_dept_ref = (p) => (p.p_project_code ? 'WO-' + p.p_project_code + '-IND' : 'WO-905-LOG');
+  // Nomor WO departemen (meniru public.op_generate_dept_ref): <WO dept>-<tahun>-<urut 3 digit>[-<project>]
+  RPC.op_generate_dept_ref = async (p) => {
+    const dept = teks(p.p_departemen);
+    if (!dept) throw new Error('Departemen wajib diisi');
+    const base = (RPC.op_list_work_orders_public || []).find((w) => w.departemen === dept && w.projectType === 'INTERNAL');
+    if (!base) throw new Error(`WO departemen "${dept}" tidak ditemukan`);
+    if (!p.p_peek) await L.reload(true);
+    const yr = today().slice(0, 4), prefix = `${base.number}-${yr}-`;
+    const terpakai = T.request.map((r) => String(r.WO_NO || '')).filter((n) => n.startsWith(prefix))
+      .map((n) => parseInt(n.slice(prefix.length, prefix.length + 3), 10) || 0);
+    const seq = (terpakai.length ? Math.max(...terpakai) : 0) + 1;
+    const proj = teks(p.p_project_code);
+    return prefix + String(seq).padStart(3, '0') + (proj ? '-' + proj : '');
+  };
 
   // ---------- Contoh transaksi awal (sama untuk semua peserta) ----------
-  const req = (id, ref, wo, desc, grp, qty, unit, st, by, d, purpose) => ({ ID: id, RefNo: ref, PROJECTID: 101, WO_NO: wo, ItemGroup: grp,
+  const req = (id, ref, wo, desc, grp, qty, unit, st, by, d, purpose) => ({ ID: id, RefNo: ref, PROJECTID: 15, WO_NO: wo, ItemGroup: grp,
     ItemDescription: desc, QTY: qty, UNIT: unit, ExpectedDate: '2026-12-15', Status: st, RequestBy: by, DATE_REQUEST: d, Purpose: purpose,
     created_at: d + 'T09:00:00+08:00' });
   T.request = [
-    req(1, 'BIMA/REQ/20261127-0001', 'WO-001', '[Pipa] Pipa Carbon Steel SCH 40 ASTM A106 Gr.B (4")', 'Material', 20, 'Batang', 'Disetujui', 'Pemohon Latihan 01', '2026-11-27', 'CONTOH — Penggantian line pipa Area A'),
-    req(2, 'BIMA/REQ/20261128-0002', 'WO-002', '[Besi Beton] Besi Beton Ulir BJTS 420 (D16)', 'Material', 150, 'Batang', 'Menunggu Review', 'Pemohon Latihan 02', '2026-11-28', 'CONTOH — Pondasi pipe rack'),
+    req(1, 'BIMA/REQ/20261127-0001', 'WO-001', '[Katup / Valve] Ball Valve (Kuningan/Stainless Steel) (Diameter 1/2 inci - 2 inci)', 'Material', 12, 'Ea', 'Disetujui', 'Pemohon Latihan 01', '2026-11-27', 'CONTOH — Penggantian valve line air Tanjung Batu'),
+    req(2, 'BIMA/REQ/20261128-0002', 'WO-001-PHM', '[Electrode] AWS E7016 / E7018 (Mild Steel) (3.2 mm)', 'Consumables', 40, 'kg', 'Menunggu Review', 'Pemohon Latihan 02', '2026-11-28', 'CONTOH — Pengelasan support pipa'),
   ];
   T.request_approval = [
-    { RefNo: 'BIMA/REQ/20261127-0001', ProjectID: '101', Area: null, CurrentLevel: 'Approved', CreatedAt: '2026-11-27T09:00:00+08:00' },
-    { RefNo: 'BIMA/REQ/20261128-0002', ProjectID: '101', Area: null, CurrentLevel: 'Review', CreatedAt: '2026-11-28T09:00:00+08:00' },
+    { RefNo: 'BIMA/REQ/20261127-0001', ProjectID: '015', Area: null, CurrentLevel: 'Approved', CreatedAt: '2026-11-27T09:00:00+08:00' },
+    { RefNo: 'BIMA/REQ/20261128-0002', ProjectID: '015', Area: null, CurrentLevel: 'Review', CreatedAt: '2026-11-28T09:00:00+08:00' },
   ];
   // Tabel modul lain dikosongkan supaya menu lain tidak error.
   ['vendor', 'rfq', 'rfqDetail', 'rfqVendor', 'rfqQuote', 'rfqVendorTerm', 'purchaseOrder', 'purchaseOrderDetail',

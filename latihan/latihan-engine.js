@@ -1,6 +1,7 @@
 // =====================================================================================
 // SMMS-BIMA — MODE LATIHAN: database tiruan pengganti supabase-js
-// - Data referensi (katalog, project, WO, akun) dari latihan-seed.js.
+// - Data referensi (katalog, project, WO, fungsi) dari latihan-ref.js (salinan data SMMS asli),
+//   dan bisa ditimpa trainer lewat tab ref_* di Google Sheet. Akun latihan dari latihan-seed.js.
 // - Data transaksi (request, request_approval, ...) disimpan bersama di Google Sheet lewat
 //   Apps Script (LATIHAN_SHEET_URL), supaya peserta A bisa mengajukan dan peserta B menyetujui.
 // - Tidak ada satu pun panggilan ke database SMMS asli.
@@ -39,6 +40,10 @@ window.LATIHAN = (function () {
           });
           T[t] = merged;
         });
+        // Data referensi (project, WO, fungsi, katalog) yang bisa diedit trainer di tab ref_* Sheet.
+        if (j.ref && typeof window.LATIHAN.applyRef === 'function') {
+          try { window.LATIHAN.applyRef(j.ref); } catch (e) { console.warn('[LATIHAN] data referensi Sheet tidak valid:', e); }
+        }
         lastLoad = Date.now(); sheetOk = true; sheetMsg = '';
       } catch (e) {
         sheetOk = false; sheetMsg = e.message;
@@ -103,7 +108,7 @@ window.LATIHAN = (function () {
         console.info('[LATIHAN] tulis langsung ke tabel diabaikan:', table, st.mode);
         return { data: [], error: null };
       }
-      if (SYNC[table]) await reload(false);
+      await reload(false);
       let rows = clone(T[table] || []);
       rows = applyFilters(rows, st.f);
       st.order.forEach(([c, asc]) => rows.sort((a, b) => (a[c] > b[c] ? 1 : a[c] < b[c] ? -1 : 0) * (asc ? 1 : -1)));
@@ -132,6 +137,7 @@ window.LATIHAN = (function () {
     rpc: async (name, params) => {
       const h = RPC[name];
       try {
+        if (/^op_list_/.test(name)) await reload(false);
         if (typeof h === 'function') return { data: await h(params || {}), error: null };
         if (h !== undefined) return { data: clone(h), error: null };
         return { data: { status: 'LATIHAN', message: 'Fitur ini belum tersedia di Mode Latihan.' }, error: null };
