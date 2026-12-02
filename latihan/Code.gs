@@ -34,7 +34,9 @@ var TABLES = {
   rfqDetail: { key: 'RFQDetailID', show: ['RFQID', 'RequestID', 'ItemDescription', 'Qty', 'Unit', 'Latihan_Untuk'] },
   rfqVendor: { key: 'RFQVendorID', show: ['RFQID', 'VendorID', 'Status', 'ConfirmationStatus', 'ManagementApproval', 'Notes', 'Latihan_Untuk'] },
   rfqQuote: { key: 'RFQQuoteID', show: ['RFQDetailID', 'VendorID', 'UnitPrice', 'Qty', 'VendorDeliveryDate', 'IsSelected', 'Latihan_Untuk'] },
-  rfqVendorTerm: { key: 'RFQVendorID', show: ['MobilisasiCost', 'OtherServiceCost', 'PPNAmount', 'PaymentTermType', 'DPPercentage', 'Latihan_Untuk'] }
+  rfqVendorTerm: { key: 'RFQVendorID', show: ['MobilisasiCost', 'OtherServiceCost', 'PPNAmount', 'PaymentTermType', 'DPPercentage', 'Latihan_Untuk'] },
+  purchaseOrder: { key: 'POID', show: ['DocNumber', 'DocType', 'VendorID', 'TotalAmount', 'Status', 'SubmittedBy', 'ManagementApprovalBy', 'Notes', 'Latihan_Untuk'] },
+  purchaseOrderDetail: { key: 'PODetailID', show: ['POID', 'ItemDescription', 'Qty', 'Unit', 'UnitPrice', 'Subtotal', 'Latihan_Untuk'] }
 };
 // Tab referensi: nama tab -> kunci di REF_DATA + kolom.
 var REF_TABS = {
@@ -438,6 +440,10 @@ function ensureSoal_(ss, p) {
   var hit = t.rows.filter(function (x) { return String(x.result_id) === String(p.result_id); })[0];
   if (hit) {
     var s0 = JSON.parse(hit.soal_json || '{}');
+    if (s0.modul === 14) {   // Modul SMMS 4: pasang ulang data PO/SO simulasi bila terhapus
+      if (!paketAda4_(ss, s0)) { pasangSimulasi4_(ss, p, s0); putRow_(t, SOAL_COLS, { result_id: p.result_id, nama: p.nama, dibuat: hit.dibuat, soal_json: JSON.stringify(s0) }); }
+      return s0;
+    }
     if (s0.modul === 13) {   // Modul SMMS 3: pasang ulang vendor & request simulasi bila terhapus
       if (!paketAda3_(ss, s0)) pasangSimulasi3_(ss, p, s0);
       return s0;
@@ -449,6 +455,11 @@ function ensureSoal_(ss, p) {
     // paket terhapus (misal setelah Reset data latihan) -> buat ulang paketnya saja
     if (!paketAda_(ss, s0)) { s0.t2 = buatPaket_(ss, p, refData_(), new Date()); putRow_(t, SOAL_COLS, { result_id: p.result_id, nama: p.nama, dibuat: hit.dibuat, soal_json: JSON.stringify(s0) }); }
     return s0;
+  }
+  if (String(p.module_no) === '14') {
+    var s4 = buatSoal4_(ss, p, refData_(), new Date());
+    putRow_(t, SOAL_COLS, { result_id: p.result_id, nama: p.nama, dibuat: Utilities.formatDate(new Date(), 'Asia/Makassar', 'yyyy-MM-dd HH:mm:ss'), soal_json: JSON.stringify(s4) });
+    return s4;
   }
   if (String(p.module_no) === '13') {
     var s3 = buatSoal3_(ss, p, refData_(), new Date());
@@ -625,8 +636,8 @@ function nilaiT2_(soal, appr) {
 }
 function hitung_(ss, p, data) {
   var soal = ensureSoal_(ss, p), rid = Number(p.result_id);
-  if (soal.modul === 11 || soal.modul === 13) {
-    var m = soal.modul === 13 ? hitung3_(ss, p, soal) : hitungMR_(ss, p, soal);
+  if (soal.modul === 11 || soal.modul === 13 || soal.modul === 14) {
+    var m = soal.modul === 14 ? hitung4_(ss, p, soal) : (soal.modul === 13 ? hitung3_(ss, p, soal) : hitungMR_(ss, p, soal));
     return { result_id: String(p.result_id), nama: p.nama, session_id: p.session_id, nilai: m.nilai, tugas1: m.tugas1, tugas2: m.tugas2,
              mulai_aksi: m.mulai_aksi, detail: m.detail };
   }
@@ -676,6 +687,7 @@ function selesai_(ss, p) {
 function soalTampil_(soal) {
   if (soal.modul === 11) return tampilMR_(soal);
   if (soal.modul === 13) return tampil3_(soal);
+  if (soal.modul === 14) return tampil4_(soal);
   var o = soalTampil2_(soal);
   o.tugas = [o.tugas1, o.tugas2];
   o.petunjuk = 'Kerjakan Tugas 1 di menu Request dan Tugas 2 di menu Approval. Setelah semua selesai, klik "Saya sudah selesai praktik": nilai praktik dikunci dan rapor tampil di halaman ini.';
@@ -707,6 +719,7 @@ function soalTampil2_(soal) {
 function progres_(ss, p, soal) {
   if (soal.modul === 11) return progresMR_(ss, p, soal);
   if (soal.modul === 13) return progres3_(ss, p, soal);
+  if (soal.modul === 14) return progres4_(ss, p, soal);
   var pr = progres2_(ss, p, soal), sisa = [];
   if (!pr.t1) sisa.push('Tugas 1: request belum dikirim.');
   var rev = pr.t2.filter(function (x) { return x.level === 'Review'; }).map(function (x) { return x.ref; });
@@ -727,8 +740,8 @@ function progres2_(ss, p, soal) {
   }) };
 }
 
-// Modul yang soal & penilaian otomatisnya sudah tersedia (module_no SmartFin): 11–13 = Modul SMMS 1–3.
-var MODUL_SIAP = ['11', '12', '13'];
+// Modul yang soal & penilaian otomatisnya sudah tersedia (module_no SmartFin): 11–14 = Modul SMMS 1–4.
+var MODUL_SIAP = ['11', '12', '13', '14'];
 function modulSiap_(p) { return MODUL_SIAP.indexOf(String(p.module_no || '12')) >= 0; }
 
 function cariPeserta_(ss, body, butuhKode) {
@@ -1240,6 +1253,188 @@ function progres3_(ss, p, soal) {
   var usul = U.rv.filter(function (x) { return x.Status === 'Diusulkan' || x.Status === 'Approved' || x.ManagementApproval; });
   if (!usul.length) sisa.push('Tugas 4: pemenang belum diusulkan.');
   else if (usul.some(function (x) { return x.Status === 'Diusulkan' && !x.ManagementApproval; })) sisa.push('Tugas 4: usulan pemenang belum di-approve di menu Approval Seleksi Vendor.');
+  return { sisa: sisa };
+}
+
+// ===================== SOAL & PENILAIAN · MODUL SMMS 4 (PO/SO) =====================
+// Semua data simulasi per peserta (kolom Latihan_Untuk): request, RFQ, penawaran pemenang, draft & PO/SO.
+// Tugas 1 (40): 3 draft PO/SO di menu Ajukan PO/SO — ajukan 2 yang benar, 1 bermasalah dibiarkan Draft.
+// Tugas 2 (60): antrean Approval PO/SO — 2 PO yang diajukan di Tugas 1 + 3 PO simulasi (1 benar, 2 bermasalah).
+var V4_PO_ITEMS = [
+  [['Consumables', 3, [40, 80], 46000], ['Consumables', 5, [50, 120], 11000]],
+  [['Consumables', 61, [100, 200], 9500], ['Consumables', 64, [20, 40], 185000]],
+  [['Material', 79, [30, 60], 98000], ['Material', 85, [10, 24], 145000]],
+  [['Consumables', 13, [24, 60], 38000], ['Consumables', 33, [100, 300], 4500]],
+  [['Material', 47, [20, 60], 175000], ['Material', 7, [50, 150], 24000]]
+];
+var V4_SO_ITEMS = [
+  { id: 10, desc: '[Scaffolding] Sewa & pasang scaffolding area pipe rack (1 bulan)', harga: 18500000 },
+  { id: 9, desc: '[Blasting & Painting / Coating] Jasa blasting & painting support pipa', harga: 27500000 },
+  { id: 12, desc: '[Testing] Jasa hydrotest line air bersih', harga: 9800000 }
+];
+var V4_JEBAKAN = {
+  VENDOR_TOLAK: { kunci: ['menolak', 'tolak', 'konfirmasi', 'tidak bersedia', 'tidak sanggup', 'batal'],
+    salah: 'Vendor menolak jadi pemenang saat konfirmasi — PO/SO tidak boleh diterbitkan ke vendor ini' },
+  HARGA_BEDA: { kunci: ['harga', 'penawaran', 'beda', 'tidak sesuai', 'mahal', 'mark up', 'markup', 'selisih'],
+    salah: 'Harga satuan di PO lebih tinggi dari harga penawaran pemenang' },
+  QTY_LEBIH: { kunci: ['qty', 'jumlah', 'melebihi', 'lebih', 'request', 'kuantitas'],
+    salah: 'Qty di PO melebihi qty request' },
+  BUKAN_PEMENANG: { kunci: ['pemenang', 'tidak terpilih', 'bukan', 'seleksi', 'asv'],
+    salah: 'Vendor di PO bukan pemenang seleksi (status Tidak Terpilih)' }
+};
+var V4_VENDOR_BARANG = [701, 702, 703, 704], V4_VENDOR_JASA = [703, 705];
+
+function buatSoal4_(ss, p, ref, now) {
+  var rid = Number(p.result_id), pt = putaran_(), r = rng_(rid * 307 + pt * 4099 + 29);
+  var tipe = ['VENDOR_TOLAK', 'HARGA_BEDA', 'QTY_LEBIH', 'BUKAN_PEMENANG'];
+  for (var i = tipe.length - 1; i > 0; i--) { var j = Math.floor(r() * (i + 1)); var t = tipe[i]; tipe[i] = tipe[j]; tipe[j] = t; }
+  // kode: A,B = draft benar (PO barang, SO jasa); C = draft jebakan; D = PO simulasi benar; E,F = PO simulasi jebakan
+  var rencana = [
+    { kode: 'A', tugas: 1, tipe: 'BENAR', so: false }, { kode: 'B', tugas: 1, tipe: 'BENAR', so: true },
+    { kode: 'C', tugas: 1, tipe: tipe[0], so: false }, { kode: 'D', tugas: 2, tipe: 'BENAR', so: r() < 0.5 },
+    { kode: 'E', tugas: 2, tipe: tipe[1], so: false }, { kode: 'F', tugas: 2, tipe: tipe[2], so: false }
+  ];
+  var poolIdx = Math.floor(r() * V4_PO_ITEMS.length), soIdx = Math.floor(r() * V4_SO_ITEMS.length);
+  var cases = rencana.map(function (c, k) {
+    var items;
+    if (c.so) { var so = V4_SO_ITEMS[(soIdx + k) % V4_SO_ITEMS.length];
+      items = [{ group: 'ServiceOrder', itemId: so.id, desc: so.desc, unit: 'Lot', qty: 1, harga: bulat500_(so.harga * (0.95 + r() * 0.1)) }]; }
+    else items = V4_PO_ITEMS[(poolIdx + k) % V4_PO_ITEMS.length].map(function (e) {
+      var it = katalog_(ref, e[0], e[1]) || { ID: e[1], Group: e[0], Specification: e[0] + ' #' + e[1], Size: '', Unit: 'ea' };
+      return { group: e[0], itemId: Number(it.ID), desc: itemDesc_(it), unit: String(it.Unit || 'ea'), qty: between_(r, e[2][0], e[2][1]), harga: bulat500_(e[3] * (0.92 + r() * 0.16)) };
+    });
+    var vlist = c.so ? V4_VENDOR_JASA : V4_VENDOR_BARANG, vPo = vlist[Math.floor(r() * vlist.length)], vWin = vPo;
+    if (c.tipe === 'BUKAN_PEMENANG') { do { vWin = V4_VENDOR_BARANG[Math.floor(r() * V4_VENDOR_BARANG.length)]; } while (vWin === vPo); }
+    return { k: k, kode: c.kode, tugas: c.tugas, tipe: c.tipe, benar: c.tipe === 'BENAR', so: c.so, items: items, vPo: vPo, vWin: vWin,
+      mob: c.so ? 0 : [0, 150000, 250000][Math.floor(r() * 3)], termin: V3_TERMIN[Math.floor(r() * V3_TERMIN.length)],
+      kirim: ymd_(addDays_(now, between_(r, 10, 20))), salahItem: Math.floor(r() * items.length),
+      kunci: c.tipe === 'BENAR' ? [] : V4_JEBAKAN[c.tipe].kunci, salah: c.tipe === 'BENAR' ? '' : V4_JEBAKAN[c.tipe].salah };
+  });
+  var soal = { modul: 14, putaran: pt, cases: cases };
+  pasangSimulasi4_(ss, p, soal);
+  return soal;
+}
+
+function v4Ids_(rid, k) {
+  return { rfq: 981000000 + rid * 10 + k, rv: 982000000 + rid * 20 + k * 2, rvWin: 982000000 + rid * 20 + k * 2 + 1, po: 985000000 + rid * 10 + k,
+           det: function (j) { return 983000000 + rid * 100 + k * 10 + j; }, req: function (j) { return 987000000 + rid * 100 + k * 10 + j; },
+           pod: function (j) { return 986000000 + rid * 100 + k * 10 + j; }, quote: function (j, w) { return String(984000000 + rid * 200 + k * 20 + j * 2 + (w ? 1 : 0)); } };
+}
+
+function pasangSimulasi4_(ss, p, soal) {
+  var rid = Number(p.result_id), R = String(rid), now = new Date().toISOString(), today = ymd_(new Date()), ymd = today.replace(/-/g, '');
+  var T = { request: [], rfq: [], rfqDetail: [], rfqVendor: [], rfqQuote: [], rfqVendorTerm: [], purchaseOrder: [], purchaseOrderDetail: [] };
+  var dp = 'Gudang Site Tanjung Batu', staf = 'Staf Purchasing (Simulasi)';
+  soal.cases.forEach(function (c) {
+    var id = v4Ids_(rid, c.k), n = (rid * 7 + c.k * 613 + soal.putaran) % 4900;
+    var refNo = 'BIMA/REQ/' + ymd + '-' + (5000 + n), noRfq = 'RFQ-' + ymd + '-' + (5000 + n), doc = (c.so ? 'SO' : 'PO') + '-' + ymd + '-' + (5000 + n);
+    c.poid = id.po; c.doc = doc;
+    T.rfq.push({ RFQID: id.rfq, NoRFQ: noRfq, RFQDate: now, CreatedBy: staf, Status: 'Seleksi Vendor Disetujui', Notes: null, DeliveryPoint: dp, Latihan_Untuk: R, PembuatId: 0 });
+    var winRv = c.tipe === 'BUKAN_PEMENANG' ? id.rvWin : id.rv;
+    T.rfqVendor.push({ RFQVendorID: id.rv, RFQID: id.rfq, VendorID: c.vPo, SentDate: now, PIN: 10000 + n,
+      Status: c.tipe === 'BUKAN_PEMENANG' ? 'Tidak Terpilih' : 'Approved', ManagementApproval: c.tipe === 'BUKAN_PEMENANG' ? null : 'Approved',
+      ManagementApprovalBy: c.tipe === 'BUKAN_PEMENANG' ? null : 'Direktur (Simulasi)',
+      ConfirmationStatus: c.tipe === 'VENDOR_TOLAK' ? 'Rejected' : (c.tipe === 'BUKAN_PEMENANG' ? 'Submitted' : 'Confirmed'),
+      Notes: c.tipe === 'VENDOR_TOLAK' ? 'Mohon maaf, stok kosong dan tidak sanggup kirim sesuai jadwal.' : null, Latihan_Untuk: R });
+    if (c.tipe === 'BUKAN_PEMENANG') T.rfqVendor.push({ RFQVendorID: id.rvWin, RFQID: id.rfq, VendorID: c.vWin, SentDate: now, PIN: 20000 + n,
+      Status: 'Approved', ManagementApproval: 'Approved', ManagementApprovalBy: 'Direktur (Simulasi)', ConfirmationStatus: 'Confirmed', Latihan_Untuk: R });
+    var sub = 0, subPo = 0;
+    c.items.forEach(function (it, j) {
+      T.request.push({ ID: id.req(j), DATE_REQUEST: today, PROJECTID: 15, Area: null, WO_NO: 'WO-001-PHM', ItemGroup: it.group, ItemID: it.itemId,
+        ItemDescription: it.desc, QTY: it.qty, UNIT: it.unit, Duration: null, DurUnit: '', Purpose: 'Simulasi Modul 4 (PO/SO)', ExpectedDate: ymd_(addDays_(new Date(), 21)),
+        CostType: 'DIRECT', CostFunction: 'Mechanical Construction', Status: 'Dalam Proses RFQ', RequestBy: 'Pemohon Simulasi', PemohonId: 0, Latihan_Untuk: R, RefNo: refNo, created_at: now });
+      T.rfqDetail.push({ RFQDetailID: id.det(j), RFQID: id.rfq, RequestID: id.req(j), ItemID: it.itemId, ItemDescription: it.desc, Unit: it.unit, Qty: it.qty, Latihan_Untuk: R });
+      T.rfqQuote.push({ RFQQuoteID: id.quote(j, false), RFQDetailID: id.det(j), VendorID: c.vPo, UnitPrice: it.harga, Qty: it.qty, VendorDeliveryDate: c.kirim,
+        IsSelected: c.tipe === 'BUKAN_PEMENANG' ? 'No' : 'Yes', Latihan_Untuk: R });
+      if (c.tipe === 'BUKAN_PEMENANG') T.rfqQuote.push({ RFQQuoteID: id.quote(j, true), RFQDetailID: id.det(j), VendorID: c.vWin, UnitPrice: bulat500_(it.harga * 0.96),
+        Qty: it.qty, VendorDeliveryDate: c.kirim, IsSelected: 'Yes', Latihan_Untuk: R });
+      var qPo = c.tipe === 'QTY_LEBIH' && j === c.salahItem ? it.qty * 10 : it.qty;
+      var hPo = c.tipe === 'HARGA_BEDA' && j === c.salahItem ? bulat500_(it.harga * 1.15) : it.harga;
+      sub += it.qty * it.harga; subPo += qPo * hPo;
+      T.purchaseOrderDetail.push({ PODetailID: id.pod(j), POID: id.po, RFQDetailID: id.det(j), ItemDescription: it.desc, Unit: it.unit, Qty: qPo, UnitPrice: hPo,
+        Subtotal: qPo * hPo, VendorDeliveryDate: c.kirim, ItemGroup: it.group, ItemID: it.itemId, Latihan_Untuk: R });
+    });
+    var ppn = Math.round((sub + c.mob) * 0.11);
+    T.rfqVendorTerm.push({ RFQVendorID: id.rv, RFQVendorTermID: id.rv, MobilisasiCost: c.mob, OtherServiceCost: 0, OtherServiceDescription: null, PPNAmount: ppn,
+      PaymentTermType: c.termin[0], DPPercentage: c.termin[1], SubmitDate: now, Latihan_Untuk: R });
+    c.total = subPo + c.mob + ppn;
+    var po = { POID: id.po, RFQID: id.rfq, RFQVendorID: id.rv, VendorID: c.vPo, DocType: c.so ? 'SO' : 'PO', DocNumber: doc, TotalAmount: c.total,
+      Status: c.tugas === 1 ? 'Draft' : 'Menunggu Approval', CreatedDate: now, DeliveryPoint: dp, ManagementApproval: null, Latihan_Untuk: R };
+    if (c.tugas === 2) { po.SubmittedBy = staf; po.SubmittedDate = now; }
+    T.purchaseOrder.push(po);
+  });
+  Object.keys(T).forEach(function (t) { upsert_(ss, t, TABLES[t], T[t]); });
+}
+function paketAda4_(ss, soal) {
+  var k = keysOf_(ss, 'purchaseOrder');
+  return soal.cases.every(function (c) { return k.indexOf(String(c.poid)) >= 0; });
+}
+
+function tampil4_(soal) {
+  var nm = function (v) { return V3_VENDOR_NAMA[v] || ('Vendor ' + v); };
+  var t1 = soal.cases.filter(function (c) { return c.tugas === 1; }), t2 = soal.cases.filter(function (c) { return c.tugas === 2; });
+  return {
+    petunjuk: 'Kerjakan Tugas 1 di menu Ajukan PO/SO, lalu Tugas 2 di menu Approval PO/SO. Klik "▸ Detail" di tiap baris untuk memeriksa isi PO/SO. Setelah semua selesai, klik "Saya sudah selesai praktik".',
+    tugas: [
+      { judul: 'Tugas 1 · Ajukan PO/SO (bobot 40)', baris: [
+        ['Draft PO/SO', t1.map(function (c) { return c.doc + ' · ' + nm(c.vPo) + ' · ' + rupiah_(c.total); }).join('\n')],
+        ['Yang dicek', 'Vendor sudah konfirmasi BERSEDIA, vendor = pemenang seleksi (ASV), harga PO = harga penawaran, qty PO ≤ qty request, jenis dokumen sesuai (SO untuk jasa, PO untuk barang).'],
+        ['Keputusan', 'Centang draft yang benar lalu klik Ajukan. Draft yang bermasalah jangan diajukan — biarkan tetap Draft.']
+      ], catatan: 'Pengajuan tidak bisa dibatalkan. Periksa detail setiap draft dulu.' },
+      { judul: 'Tugas 2 · Approval PO/SO (bobot 60)', baris: [
+        ['Antrean', 'PO/SO yang Anda ajukan di Tugas 1, ditambah 3 PO/SO dari Staf Purchasing (Simulasi):\n' + t2.map(function (c) { return c.doc + ' · ' + nm(c.vPo); }).join('\n')],
+        ['Peran Anda', 'Direktur (APO). Periksa dengan tombol "▸ Detail" — sama seperti Tugas 1.'],
+        ['Keputusan', 'PO/SO benar: Approve. PO/SO bermasalah: Reject dan tulis alasannya.']
+      ], catatan: 'Keputusan tidak bisa dibatalkan. PO/SO yang di-approve langsung terbit ke vendor.' }
+    ]
+  };
+}
+
+function hitung4_(ss, p, soal) {
+  var rid = String(p.result_id), all = loadAll_();
+  var po = function (c) { return (all.purchaseOrder || []).filter(function (x) { return String(x.POID) === String(c.poid); })[0] || {}; };
+  var t1 = soal.cases.filter(function (c) { return c.tugas === 1; });
+  var R1 = [], n1 = 0, adaAju = t1.some(function (c) { return c.benar && po(c).Status && po(c).Status !== 'Draft'; });
+  t1.forEach(function (c) {
+    var st = po(c).Status || 'Draft', pn = 0, ket;
+    if (c.benar) { if (st !== 'Draft') { pn = 35; ket = 'Benar: diajukan'; } else ket = 'Belum diajukan'; }
+    else if (st === 'Draft') { pn = adaAju ? 30 : 0; ket = adaAju ? 'Benar: tidak diajukan (' + c.salah + ')' : 'Dinilai setelah draft yang benar diajukan'; }
+    else ket = 'Jebakan ikut diajukan: ' + c.salah;
+    n1 += pn; R1.push({ label: c.doc + (c.benar ? ' · benar' : ' · bermasalah'), poin: pn, maks: c.benar ? 35 : 30, ket: ket });
+  });
+  var R2 = [], n2 = 0, kasus2 = soal.cases.filter(function (c) { return c.tugas === 2 || c.benar; });
+  kasus2.forEach(function (c) {
+    var x = po(c), st = x.Status || '', pn = 0, ket;
+    if (c.benar) {
+      if (st === 'Approved') { pn = 20; ket = 'Benar: di-approve'; }
+      else if (st === 'Draft') ket = 'Belum diajukan di Tugas 1';
+      else if (st === 'Ditolak Management') ket = 'PO/SO ini benar, tapi ditolak';
+      else ket = 'Belum diproses';
+    } else {
+      var al = lower_(x.Notes);
+      if (st === 'Ditolak Management') { pn = al.length < 10 ? 12 : (adaKunci_(al, c.kunci) ? 20 : 16);
+        ket = 'Ditolak' + (al.length < 10 ? ' (alasan terlalu singkat / kosong)' : (adaKunci_(al, c.kunci) ? ' dengan alasan tepat' : ' (alasan kurang tepat: ' + c.salah + ')')); }
+      else if (st === 'Approved') ket = 'Jebakan lolos: ' + c.salah;
+      else ket = 'Belum diproses (seharusnya ditolak: ' + c.salah + ')';
+    }
+    n2 += pn; R2.push({ label: c.doc + (c.benar ? ' · benar' : ' · bermasalah'), poin: pn, maks: 20, ket: ket });
+  });
+  var tc = t1.filter(function (c) { return !c.benar; })[0];
+  if (tc && po(tc).Status === 'Ditolak Management') R2.push({ label: tc.doc + ' (Tugas 1)', poin: 0, maks: 0, ket: 'Draft bermasalah sempat diajukan lalu ditolak — tidak menambah nilai' });
+  n2 = Math.round(n2 * 100 / (kasus2.length * 20));
+  var mulai = soal.cases.some(function (c) { var s = po(c).Status; return c.tugas === 1 ? (s && s !== 'Draft') : (s && s !== 'Menunggu Approval'); });
+  return { nilai: Math.round(n1 * 0.4 + n2 * 0.6), tugas1: Math.round(n1), tugas2: n2, mulai_aksi: mulai,
+    detail: { tugas1: { judul: 'Tugas 1 · Ajukan PO/SO (bobot 40)', nilai: Math.round(n1), rincian: R1 },
+              tugas2: { judul: 'Tugas 2 · Approval PO/SO (bobot 60)', nilai: n2, rincian: R2 } } };
+}
+
+function progres4_(ss, p, soal) {
+  var all = loadAll_(), sisa = [];
+  var st = function (c) { return ((all.purchaseOrder || []).filter(function (x) { return String(x.POID) === String(c.poid); })[0] || {}).Status || ''; };
+  var draft = soal.cases.filter(function (c) { return c.tugas === 1 && st(c) === 'Draft'; });
+  if (draft.length === 3) sisa.push('Tugas 1: belum ada draft PO/SO yang diajukan.');
+  var antre = soal.cases.filter(function (c) { return st(c) === 'Menunggu Approval'; }).map(function (c) { return c.doc; });
+  if (antre.length) sisa.push('Tugas 2: ' + antre.length + ' PO/SO belum di-approve / ditolak (' + antre.join(', ') + ').');
   return { sisa: sisa };
 }
 

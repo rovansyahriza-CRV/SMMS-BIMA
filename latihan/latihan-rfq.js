@@ -1,5 +1,5 @@
 // =====================================================================================
-// SMMS-BIMA — MODE LATIHAN: Modul SMMS 3 (Vendor, RFQ & Seleksi Vendor)
+// SMMS-BIMA — MODE LATIHAN: Modul SMMS 3 (Vendor, RFQ & Seleksi Vendor) + Modul SMMS 4 (PO/SO)
 // Server tiruan untuk vendor_daftar, vendor_proses, get_pending_vendor_approvals, rfq_buat,
 // rfq_admin_penawaran, rfq_usulkan_pemenang, rfq_proses_seleksi, rfq_set_report.
 // Logika & pesan meniru fungsi database SMMS asli. Data disimpan di Google Sheet latihan
@@ -8,9 +8,9 @@
 // =====================================================================================
 (function () {
   const L = window.LATIHAN, T = L.T, RPC = L.RPC;
-  const RFQ_TABEL = ['rfq', 'rfqDetail', 'rfqVendor', 'rfqQuote', 'rfqVendorTerm'];
+  const RFQ_TABEL = ['rfq', 'rfqDetail', 'rfqVendor', 'rfqQuote', 'rfqVendorTerm', 'purchaseOrder', 'purchaseOrderDetail'];
   Object.assign(L.SYNC, { vendor: 'VendorID', rfq: 'RFQID', rfqDetail: 'RFQDetailID', rfqVendor: 'RFQVendorID',
-    rfqQuote: 'RFQQuoteID', rfqVendorTerm: 'RFQVendorID' });
+    rfqQuote: 'RFQQuoteID', rfqVendorTerm: 'RFQVendorID', purchaseOrder: 'POID', purchaseOrderDetail: 'PODetailID' });
 
   // ---------- Vendor contoh (sudah Approved, dipakai semua peserta) ----------
   const v = (id, nama, kat, spes, email, npwp, kontak, alamat, pj, bank, rek) => ({ VendorID: id, VendorName: nama, Catagory: kat,
@@ -46,6 +46,8 @@
     const pic = tokens(a.pic || ''), aut = tokens(a.author || ''), ada = (arr, k) => arr.some((t) => t === k || t.startsWith(k + '-') || t.startsWith(k + ' '));
     if (jenis === 'rfq') return pic.includes('RFQ') || pic.includes('CREATE RFQ') || ada(aut, 'RFQ');
     if (jenis === 'svr') return ['SVR', 'SRFQ', 'CREATE RFQ'].some((k) => pic.includes(k));
+    if (jenis === 'spo') return ['PO', 'APO', 'CREATE RFQ'].some((k) => pic.includes(k)) || pic.some((t) => t.startsWith('PO-'));
+    if (jenis === 'apo') return ada(aut.concat(pic), 'APO') || aut.concat(pic).some((t) => t.startsWith('APPROVAL PO/SO'));
     if (jenis === 'asv') return ada(aut.concat(pic), 'ASV') || ada(aut.concat(pic), 'APPROVAL SELEKSI VENDOR');
     if (jenis === 'Review') return ada(aut, 'RV') || ada(aut, 'REVIEW VENDOR');
     if (jenis === 'Approval') return ada(aut, 'AV') || ada(aut, 'APPROVAL VENDOR');
@@ -246,6 +248,108 @@
       email: { rfqid: rv.RFQID, vendorid: rv.VendorID, pin: rv.PIN, norfq: r.NoRFQ, vendorname: vd.VendorName, vendoremail: vd.Email } };
   };
 
+  // ---------- Modul SMMS 4: PO/SO (meniru po_ajukan, po_proses, po_set_report) ----------
+  RPC.po_ajukan = async (p) => {
+    const a = akunTok(p);
+    if (!a) return habis;
+    if (!boleh(a, 'spo')) return { status: 'NO_ACCESS', message: 'Anda tidak punya wewenang mengajukan PO/SO (tag PO / APO / CREATE RFQ).' };
+    const ids = (p.p_poids || []).map(String);
+    if (!ids.length) return { status: 'INVALID', message: 'Pilih minimal 1 PO/SO.' };
+    await L.reload(true);
+    const rows = terlihat(a, 'purchaseOrder').filter((x) => ids.includes(String(x.POID)) && x.Status === 'Draft');
+    if (!rows.length) return { status: 'NOT_FOUND', message: 'Tidak ada PO/SO berstatus Draft yang dipilih.' };
+    await L.persist('purchaseOrder', rows.map((x) => ({ POID: x.POID, Status: 'Menunggu Approval', SubmittedBy: a.nama, SubmittedDate: nowIso() })),
+      'ajukan ' + rows.map((x) => x.DocNumber).join(', '));
+    return { status: 'OK', diajukan: rows.length };
+  };
+  RPC.po_proses = async (p) => {
+    const a = akunTok(p);
+    if (!a) return habis;
+    const dec = teks(p.p_decision).toLowerCase(), reject = dec === 'reject';
+    if (!reject && dec !== 'approve') return { status: 'INVALID', message: 'Keputusan harus Approve atau Reject.' };
+    if (!boleh(a, 'apo')) return { status: 'NO_ACCESS', message: 'Anda tidak punya wewenang approval PO/SO (tag APO).' };
+    await L.reload(true);
+    const po = terlihat(a, 'purchaseOrder').find((x) => String(x.POID) === String(p.p_poid));
+    if (!po) return { status: 'NOT_FOUND', message: 'PO/SO tidak ditemukan.' };
+    if (po.Status !== 'Menunggu Approval' || po.ManagementApproval != null)
+      return { status: 'DONE', message: `PO/SO ini sudah diproses sebelumnya (status: ${po.Status || '-'}).` };
+    const st = reject ? 'Ditolak Management' : 'Approved';
+    const upd = { POID: po.POID, Status: st, ManagementApproval: reject ? 'Rejected' : 'Approved', ManagementApprovalBy: a.nama, ManagementApprovalDate: nowIso() };
+    if (reject) upd.Notes = kosongNull(p.p_reason, 1000);
+    await L.persist('purchaseOrder', [upd], `${reject ? 'tolak' : 'setujui'} ${po.DocNumber} → ${st}`);
+    return { status: 'OK', statusPo: st, rfqId: po.RFQID };
+  };
+  const PO_REPORT = {};
+  const pasangPoReport = () => (T.purchaseOrder || []).forEach((r) => { if (PO_REPORT[r.POID]) r.ReportURL = PO_REPORT[r.POID]; });
+  const after1 = L.afterReload;
+  L.afterReload = function () { if (typeof after1 === 'function') after1(); pasangPoReport(); };
+  RPC.po_set_report = async (p) => {
+    const a = akunTok(p);
+    if (!a) return habis;
+    const po = (T.purchaseOrder || []).find((x) => String(x.POID) === String(p.p_poid));
+    if (!po) return { status: 'NOT_FOUND', message: 'PO/SO tidak ditemukan.' };
+    const u = (window.__latihanFiles || {})[p.p_file_id];
+    if (u) { PO_REPORT[po.POID] = u; pasangPoReport(); }
+    return { status: 'OK' };
+  };
+
+  // Detail PO/SO (item, harga vs penawaran pemenang, qty request, status seleksi & konfirmasi vendor).
+  // Halaman asli Ajukan / Approval PO/SO hanya menampilkan ringkasan; di mode latihan ditambah tombol "Detail".
+  const rp = (n) => 'Rp ' + Math.round(Number(n) || 0).toLocaleString('id-ID');
+  const esc = (x) => String(x == null || x === '' ? '—' : x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const by = (t, k, v) => (T[t] || []).find((x) => String(x[k]) === String(v));
+  function htmlDetailPo(poid) {
+    const po = by('purchaseOrder', 'POID', poid);
+    if (!po) return '<i>Data PO tidak ditemukan.</i>';
+    const ven = by('vendor', 'VendorID', po.VendorID) || {}, rfq = by('rfq', 'RFQID', po.RFQID) || {};
+    const rv = by('rfqVendor', 'RFQVendorID', po.RFQVendorID) || {};
+    const term = by('rfqVendorTerm', 'RFQVendorID', po.RFQVendorID) || {};
+    const pemenang = (T.rfqVendor || []).filter((x) => String(x.RFQID) === String(po.RFQID) && x.ManagementApproval === 'Approved')
+      .map((x) => (by('vendor', 'VendorID', x.VendorID) || {}).VendorName || x.VendorID);
+    const lain = (T.purchaseOrder || []).filter((x) => String(x.POID) !== String(po.POID) && String(x.RFQID) === String(po.RFQID) && String(x.VendorID) === String(po.VendorID));
+    let sub = 0;
+    const baris = (T.purchaseOrderDetail || []).filter((x) => String(x.POID) === String(po.POID)).map((d) => {
+      const det = by('rfqDetail', 'RFQDetailID', d.RFQDetailID) || {}, req = by('request', 'ID', det.RequestID) || {};
+      const q = (T.rfqQuote || []).find((x) => String(x.RFQDetailID) === String(d.RFQDetailID) && String(x.VendorID) === String(po.VendorID)) || {};
+      sub += Number(d.Qty) * Number(d.UnitPrice);
+      return `<tr><td>${esc(d.ItemDescription)}<div style="color:#7a7571;font-size:11.5px">${esc(req.RefNo)} · ${esc(d.ItemGroup)}</div></td>
+        <td style="text-align:center">${esc(d.Qty)} ${esc(d.Unit)}</td><td style="text-align:center">${esc(req.QTY)} ${esc(req.UNIT)}</td>
+        <td style="text-align:right">${rp(d.UnitPrice)}</td><td style="text-align:right">${q.UnitPrice != null ? rp(q.UnitPrice) : '—'}</td>
+        <td style="text-align:right">${rp(Number(d.Qty) * Number(d.UnitPrice))}</td><td style="text-align:center">${esc(String(d.VendorDeliveryDate || '').slice(0, 10))}</td></tr>`;
+    }).join('');
+    const konf = { Confirmed: 'Bersedia (Confirmed)', Rejected: 'MENOLAK jadi pemenang', Submitted: 'Belum konfirmasi', Pending: 'Belum konfirmasi' }[rv.ConfirmationStatus] || esc(rv.ConfirmationStatus);
+    return `<div style="font-size:12.5px;line-height:1.6">
+      <div><b>Vendor:</b> ${esc(ven.VendorName)} · <b>RFQ:</b> ${esc(rfq.NoRFQ)} · <b>Delivery point:</b> ${esc(po.DeliveryPoint)}</div>
+      <div><b>Status seleksi vendor ini:</b> ${esc(rv.Status)}${rv.ManagementApproval ? ' (ASV: ' + esc(rv.ManagementApproval) + ')' : ''} · <b>Pemenang RFQ:</b> ${esc(pemenang.join(', '))}</div>
+      <div><b>Konfirmasi vendor:</b> ${konf}${rv.ConfirmationStatus === 'Rejected' && rv.Notes ? ' — "' + esc(rv.Notes) + '"' : ''}</div>
+      ${lain.length ? `<div style="color:#b91c1c"><b>PO/SO lain untuk RFQ & vendor yang sama:</b> ${lain.map((x) => esc(x.DocNumber) + ' (' + esc(x.Status) + ')').join(', ')}</div>` : ''}
+      <table class="data-table" style="margin:8px 0;width:100%"><thead><tr><th>Item</th><th>Qty PO</th><th>Qty request</th><th>Harga PO</th><th>Harga penawaran</th><th>Subtotal PO</th><th>Kirim</th></tr></thead><tbody>${baris}</tbody></table>
+      <div><b>Subtotal item:</b> ${rp(sub)} · <b>Mobilisasi:</b> ${rp(term.MobilisasiCost)} · <b>Biaya lain:</b> ${rp(term.OtherServiceCost)} · <b>PPN:</b> ${rp(term.PPNAmount)} · <b>Termin:</b> ${esc(term.PaymentTermType)}${term.DPPercentage ? ' (DP ' + esc(term.DPPercentage) + '%)' : ''} · <b>Total PO:</b> ${rp(po.TotalAmount)}</div></div>`;
+  }
+  function hiasPo(tbodyId, pola, kol) {
+    const tb = document.getElementById(tbodyId);
+    if (!tb) return;
+    tb.querySelectorAll('tr').forEach((tr) => {
+      if (tr.dataset.ltDetail || tr.classList.contains('lt-podet')) return;
+      const el = tr.querySelector(pola.sel);
+      if (!el) return;
+      const id = pola.id(el);
+      if (!id) return;
+      tr.dataset.ltDetail = '1';
+      const b = document.createElement('button');
+      b.type = 'button'; b.textContent = '▸ Detail';
+      b.style.cssText = 'margin-left:8px;border:1px solid #e3d9cf;background:#fff;border-radius:6px;padding:2px 8px;font-size:11.5px;cursor:pointer;color:#9A3412';
+      tr.cells[kol].appendChild(b);
+      b.addEventListener('click', () => {
+        const nx = tr.nextElementSibling;
+        if (nx && nx.classList.contains('lt-podet')) { nx.remove(); b.textContent = '▸ Detail'; return; }
+        const d = document.createElement('tr'); d.className = 'lt-podet';
+        d.innerHTML = `<td colspan="${tr.cells.length}" style="background:#faf8f5;padding:10px 16px">${htmlDetailPo(id)}</td>`;
+        tr.after(d); b.textContent = '▾ Detail';
+      });
+    });
+  }
+
   // ---------- Tampilan per peserta ----------
   const vf0 = L.viewFilter;
   L.viewFilter = (table, rows) => {
@@ -290,6 +394,13 @@
     });
   }
   document.addEventListener('DOMContentLoaded', () => {
+    const bungkus = (nama, hias) => {
+      if (typeof window[nama] !== 'function') return;
+      const asli = window[nama];
+      window[nama] = async function () { const r = await asli.apply(this, arguments); hias(); return r; };
+    };
+    bungkus('loadPoSubmitPage', () => hiasPo('poSubmitTableBody', { sel: '.chkPoSubmit', id: (el) => el.value }, 1));
+    bungkus('loadApprovalPoPage', () => hiasPo('approvalPoTableBody', { sel: 'button[onclick^="approvePo("]', id: (el) => (/approvePo\((\d+)\)/.exec(el.getAttribute('onclick')) || [])[1] }, 0));
     if (typeof window.loadVendorList === 'function') {
       const asli = window.loadVendorList;
       window.loadVendorList = async function () { const r = await asli.apply(this, arguments); hiasVendor(); return r; };

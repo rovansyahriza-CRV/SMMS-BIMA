@@ -11,7 +11,7 @@
   // 1) Trainer Latihan (password: LATIHAN_PASSWORD) — untuk demo & pengecekan trainer.
   // 2) Peserta sesi training SmartFin — dikirim trainer dari SmartFin ke tab "peserta" di Google Sheet.
   //    Login pakai nama sendiri + kode latihan (dicek oleh Sheet). Semua peran Modul 2: REQ, RR, AR.
-  const AKUN = [{ id: 7399, nama: 'Trainer Latihan', kualifikasi: 'Trainer', dept: 'Project Control', pic: 'REQ, MR, IV, RFQ, SVR', author: 'RR, AR, RV, AV, ASV', type: '015' }];
+  const AKUN = [{ id: 7399, nama: 'Trainer Latihan', kualifikasi: 'Trainer', dept: 'Project Control', pic: 'REQ, MR, IV, RFQ, SVR, PO', author: 'RR, AR, RV, AV, ASV, APO', type: '015' }];
   const PESERTA_BASE = 80000000;
   let PESERTA = [];
   // Hak menu peserta HANYA dari modul sesinya (PIC/Author asli diabaikan).
@@ -22,7 +22,7 @@
     14: { pic: 'PO', author: 'APO' },
     15: { pic: 'TV', author: '' },
   };
-  L.MODUL_SIAP = [11, 12, 13];
+  L.MODUL_SIAP = [11, 12, 13, 14];
   // Panggil RPC latihan_* di database (login, status & post-test). Hanya fungsi latihan_* yang diizinkan.
   L.db = async function (fn, params) {
     if (!/^latihan_[a-z_]+$/.test(fn)) throw new Error('RPC tidak diizinkan di mode latihan');
