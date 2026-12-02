@@ -9,7 +9,7 @@ def fix(m):
     return f'{attr}={q}../{val}{q}'
 s = re.sub(r'\b(src|href)=(["\'])([^"\']+)\2', fix, s)
 # 2. supabase-js asli -> mesin latihan (yang kedua dihapus), heartbeat dihapus
-V = '5'  # naikkan kalau file latihan-*.js berubah (supaya browser tidak pakai cache lama)
+V = '6'  # naikkan kalau file latihan-*.js berubah (supaya browser tidak pakai cache lama)
 engine = (f'<script src="latihan-config.js?v={V}"></script>' + nl +
           f'  <script src="latihan-engine.js?v={V}"></script>' + nl +
           f'  <script src="latihan-ref.js?v={V}"></script>' + nl +

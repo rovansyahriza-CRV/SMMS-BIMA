@@ -26,6 +26,8 @@
   #ltCard .score b{display:block;font-size:26px;color:#E8562C} #ltCard .score span{color:#6b7280;font-size:12.5px}
   #ltCard td.p{text-align:right;white-space:nowrap;font-weight:700;width:70px} #ltCard .ok{color:#15803d} #ltCard .ng{color:#b91c1c}
   #ltCard .msg{color:#b91c1c;font-size:13px;margin-right:auto;align-self:center}
+  #ltCard .warnbox{border:1px solid #f5c38b;background:#fff7ed;color:#9A3412;border-radius:12px;padding:10px 14px;margin:0 0 14px;font-size:13.5px}
+  #ltCard .warnbox ul{margin:6px 0 0 18px;padding:0}
   #ltCard .x{border:0;background:none;font-size:22px;cursor:pointer;color:#9ca3af;line-height:1}`;
   const st = document.createElement('style'); st.textContent = css; document.head.appendChild(st);
   const btn = document.createElement('button'); btn.id = 'ltBtn'; btn.type = 'button'; btn.textContent = '📋 Tugas Saya';
@@ -52,6 +54,17 @@
     return `<tr><td class="k">${esc(r.label)}</td><td class="v">${esc(r.ket)}</td><td class="p ${cls}">${r.maks ? `${esc(r.poin)}/${esc(r.maks)}` : esc(r.poin)}</td></tr>`;
   }).join('')}</table></div>`;
 
+  // Daftar hal yang belum tuntas (tanpa membocorkan mana request benar / jebakan).
+  function belumTuntas(pr) {
+    if (!pr) return [];
+    const out = [];
+    if (!pr.t1) out.push('Tugas 1: request belum dikirim.');
+    const rev = pr.t2.filter((x) => x.level === 'Review').map((x) => x.ref);
+    const dir = pr.t2.filter((x) => x.level === 'Approval').map((x) => x.ref);
+    if (rev.length) out.push(`Tugas 2: ${rev.length} request belum diproses (${rev.join(', ')}).`);
+    if (dir.length) out.push(`Tugas 2: ${dir.length} request sudah di-review tapi belum disetujui/ditolak sebagai Direktur (${dir.join(', ')}). Cek lagi antrean Approval, level "Approval".`);
+    return out;
+  }
   function render(j, pesan) {
     const r = j.rapor, a = akun();
     let body;
@@ -61,14 +74,16 @@
         ${tabelNilai(r.detail.tugas1)}${tabelNilai(r.detail.tugas2)}
         <p class="sub">Nilai sudah dikunci${r.selesai ? ' pada ' + esc(r.selesai) : ''}. Trainer mengambil nilai ini ke SmartFin; nilai akhir = 40% post-test + 60% praktik.</p>`;
     } else {
-      body = tabelSoal(j.soal.tugas1) + tabelSoal(j.soal.tugas2) +
+      const sisa = yakin ? belumTuntas(j.progres) : [];
+      body = (sisa.length ? `<div class="warnbox"><b>Belum semua tugas tuntas.</b> Kalau nilai dikunci sekarang, bagian ini tidak dapat nilai penuh:<ul>${sisa.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : '') +
+        tabelSoal(j.soal.tugas1) + tabelSoal(j.soal.tugas2) +
         `<p class="sub">Kerjakan kedua tugas di aplikasi ini (menu Request & Approval). Panel ini bisa dibuka kapan saja lewat tombol "📋 Tugas Saya". Setelah semua selesai, klik <b>Saya sudah selesai</b>: nilai dikunci dan rapor tampil.</p>`;
     }
     card.innerHTML = `<header><div><h3>${r ? 'Rapor praktik' : 'Tugas praktik'} · Modul SMMS 2</h3><div class="sub">${esc(a ? a.nama : '')} · Request & Approval Request</div></div>
       <button type="button" class="x" data-lt="tutup" aria-label="Tutup">×</button></header>
       <div class="body">${body}</div>
       <footer><span class="msg">${esc(pesan || '')}</span>
-        ${r ? '' : `<button type="button" class="btn" data-lt="muat">↻ Muat ulang</button><button type="button" class="btn ${yakin ? 'warn' : 'pri'}" data-lt="selesai">${yakin ? 'Yakin? Klik sekali lagi untuk mengunci nilai' : 'Saya sudah selesai'}</button>`}
+        ${r ? '' : `<button type="button" class="btn" data-lt="muat">↻ Muat ulang</button><button type="button" class="btn ${yakin ? 'warn' : 'pri'}" data-lt="selesai">${yakin ? (belumTuntas(j.progres).length ? 'Tetap kunci nilai sekarang' : 'Ya, kunci nilai saya') : 'Saya sudah selesai'}</button>`}
         <button type="button" class="btn" data-lt="tutup">Tutup</button></footer>`;
   }
   let terakhir = null;
@@ -85,7 +100,16 @@
     if (act === 'tutup') { ov.style.display = 'none'; return; }
     if (act === 'muat') return buka();
     if (act === 'selesai') {
-      if (!yakin) { yakin = true; render(terakhir, 'Setelah dikunci, aksi berikutnya tidak dihitung lagi.'); return; }
+      if (!yakin) {
+        t.disabled = true; t.textContent = 'Memeriksa tugas…';
+        try { terakhir = await panggil('tugas'); } catch (e) { /* pakai data terakhir */ }
+        if (terakhir && terakhir.rapor) { render(terakhir); return; }
+        yakin = true;
+        const sisa = belumTuntas(terakhir && terakhir.progres);
+        render(terakhir, sisa.length ? 'Masih ada tugas yang belum tuntas (lihat kotak kuning di atas).' : 'Semua tugas sudah diproses. Setelah dikunci, aksi berikutnya tidak dihitung lagi.');
+        card.querySelector('.body').scrollTop = 0; ov.scrollTop = 0;
+        return;
+      }
       t.disabled = true; t.textContent = 'Menghitung nilai…';
       try { const j = await panggil('selesai'); terakhir = Object.assign({}, terakhir, { rapor: j.rapor }); yakin = false; render(terakhir); }
       catch (e) { yakin = false; render(terakhir, e.message); }

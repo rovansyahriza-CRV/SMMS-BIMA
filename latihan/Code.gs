@@ -211,6 +211,7 @@ function doPost(e) {
           tandaiMulai_(ssP, p);
           var nv = nilaiPeserta_(ssP, p);
           return json_({ ok: true, nama: p.nama, soal: soalTampil_(soal), status: nv.status,
+            progres: nv.status === 'SELESAI' ? null : progres_(ssP, p, soal),
             rapor: nv.status === 'SELESAI' ? nv : null });
         }
         return json_({ ok: true, rapor: selesai_(ssP, p) });
@@ -633,9 +634,22 @@ function soalTampil_(soal) {
     tugas2: { judul: 'Tugas 2 · Periksa ' + soal.t2.length + ' request di menu Approval', baris: [
       ['Request', soal.t2.map(function (x) { return x.ref; }).join('\n')],
       ['Yang dicek', 'Buka detail (▸) tiap request. Cek: WO sesuai project, kategori item benar, keperluan sesuai jenis biaya (project vs kantor), jumlah wajar untuk keperluannya'],
-      ['Keputusan', 'Request benar: setujui sampai Direktur (Review lalu Approval). Request salah: tolak dan tulis alasannya.']
+      ['Peran Anda', 'Anda menjadi Reviewer sekaligus Direktur. Request yang disetujui di tahap Review akan muncul lagi di antrean Approval dengan level "Approval" — setujui sekali lagi sebagai Direktur sampai statusnya Disetujui.'],
+      ['Keputusan', 'Request benar: setujui 2 kali (Review, lalu Approval). Request salah: tolak dan tulis alasannya (cukup sekali, di tahap mana pun).']
     ], catatan: 'Keputusan tidak bisa dibatalkan. Periksa dengan teliti sebelum klik.' }
   };
+}
+
+// Progres tanpa membuka kunci jawaban: jumlah request Tugas 1 + level tiap request Tugas 2.
+function progres_(ss, p, soal) {
+  var data = tablesById_(ss), rid = Number(p.result_id), refs = {};
+  data.request.forEach(function (x) {
+    if (String(x.PemohonId) === String(PESERTA_ID_BASE + rid)) refs[x.RefNo] = true;
+  });
+  return { t1: Object.keys(refs).length, t2: soal.t2.map(function (x) {
+    var a = data.appr.filter(function (y) { return String(y.RefNo) === String(x.ref); })[0] || {};
+    return { ref: x.ref, level: String(a.CurrentLevel || 'Review') };
+  }) };
 }
 
 function cariPeserta_(ss, body, butuhKode) {
