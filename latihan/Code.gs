@@ -180,7 +180,8 @@ function resetData() {
       var sh = ss.getSheetByName(name);
       if (sh && sh.getLastRow() > 1) sh.deleteRows(2, sh.getLastRow() - 1);
     });
-    log_(ss, 'Trainer', 'RESET data latihan');
+    putaranBaru_();   // soal diacak ulang untuk sesi berikutnya
+    log_(ss, 'Trainer', 'RESET data latihan (soal diacak ulang)');
   } finally { lock.releaseLock(); }
 }
 
@@ -346,6 +347,15 @@ var VARIAN_T1 = [
     keperluan: 'Peralatan uji mutu beton untuk tim QAC', kunci: ['uji', 'beton'] }
 ];
 
+// "Putaran" soal: angka acak yang diganti setiap Reset data latihan, supaya soal berganti tiap sesi.
+// Dalam satu putaran soal peserta tetap sama (tersimpan di tab "soal").
+function putaran_() {
+  var props = PropertiesService.getScriptProperties(), v = props.getProperty('LATIHAN_PUTARAN');
+  if (!v) { v = String(1 + Math.floor(Math.random() * 999983)); props.setProperty('LATIHAN_PUTARAN', v); }
+  return Number(v);
+}
+function putaranBaru_() { PropertiesService.getScriptProperties().setProperty('LATIHAN_PUTARAN', String(1 + Math.floor(Math.random() * 999983))); }
+
 function rng_(seed) {
   var s = (Math.abs(Math.floor(seed)) * 2654435761) % 4294967296 || 123456789;
   return function () { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; };
@@ -410,8 +420,8 @@ function ensureSoal_(ss, p) {
     if (!paketAda_(ss, s0)) { s0.t2 = buatPaket_(ss, p, refData_(), new Date()); putRow_(t, SOAL_COLS, { result_id: p.result_id, nama: p.nama, dibuat: hit.dibuat, soal_json: JSON.stringify(s0) }); }
     return s0;
   }
-  var ref = refData_(), rid = Number(p.result_id), now = new Date(), r = rng_(rid * 97 + 13);
-  var v = VARIAN_T1[rid % VARIAN_T1.length];
+  var ref = refData_(), rid = Number(p.result_id), now = new Date(), pt = putaran_(), r = rng_(rid * 97 + pt * 7919 + 13);
+  var vi = (rid + pt) % VARIAN_T1.length, v = VARIAN_T1[vi];
   var items = [];
   v.items.forEach(function (spec) {
     var ids = spec[1].filter(function (id) { return katalog_(ref, spec[0], id); });
@@ -423,7 +433,7 @@ function ensureSoal_(ss, p) {
   });
   var pr = projOf_(ref, v.proj);
   var soal = {
-    v: rid % VARIAN_T1.length,
+    v: vi, putaran: pt,
     t1: { scope: v.scope, proj: v.proj, projName: pr.name, cost: v.cost, wo: v.wo || '', woBase: v.wo ? '' : deptWo_(ref, v.fungsi),
           fungsi: v.fungsi, items: items, tgl: ymd_(addDays_(now, 14)), keperluan: v.keperluan, kunci: v.kunci },
     t2: buatPaket_(ss, p, ref, now)
@@ -445,7 +455,7 @@ function keysOf_(ss, table) {
 
 // 2 request benar + 2 jebakan (dipilih dari 4 jenis), urutan acak per peserta.
 function buatPaket_(ss, p, ref, now) {
-  var rid = Number(p.result_id), r = rng_(rid * 31 + 7), today = ymd_(now);
+  var rid = Number(p.result_id), pt = putaran_(), r = rng_(rid * 31 + pt * 104729 + Date.now() % 1000 + 7), today = ymd_(now);
   var c = function (g, id) { return katalog_(ref, g, id) || { ID: id, Group: g, Specification: g + ' #' + id, Size: '', Unit: 'ea' }; };
   var benar = [
     { jenis: 'BENAR', pemohon: 'Andi Saputra (Simulasi)', proj: '015', cost: 'DIRECT', wo: 'WO-001-PHM', fungsi: 'Mechanical Construction',
@@ -476,7 +486,7 @@ function buatPaket_(ss, p, ref, now) {
   var keys = keysOf_(ss, 'request_approval'), ymd = today.replace(/-/g, ''), year = today.slice(0, 4);
   var reqRows = [], apprRows = [], out = [];
   paket.forEach(function (x, i) {
-    var n = 5000 + ((rid * 4 + i) % 4900), ref;
+    var n = 5000 + ((rid * 4 + i + pt) % 4900), ref;
     do { ref = 'BIMA/REQ/' + ymd + '-' + n; n = 5000 + ((n - 5000 + 7) % 4900); } while (keys.indexOf(ref) >= 0);
     keys.push(ref);
     var wo = x.wo || (x.woBase + '-' + year + '-' + String(900 + i).slice(-3));
