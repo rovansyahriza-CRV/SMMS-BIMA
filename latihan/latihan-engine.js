@@ -10,7 +10,7 @@ window.LATIHAN = (function () {
   const T = {};                 // tabel: nama -> array baris
   const RPC = {};               // nama RPC -> function(params) (boleh async)
   // Tabel transaksi yang disimpan di Sheet, beserta kolom kuncinya.
-  const SYNC = { request: 'ID', request_approval: 'RefNo' };
+  const SYNC = { request: 'ID', request_approval: 'RefNo', resource_latihan: 'KEY' };
   const seedRows = {};          // salinan baris awal tabel SYNC (dari seed)
   let lastLoad = 0, loading = null, sheetOk = null, sheetMsg = '';
 

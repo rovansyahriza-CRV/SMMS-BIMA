@@ -81,6 +81,7 @@
   }).join('')}</table></div>`;
   function belumTuntas(pr) {
     if (!pr) return [];
+    if (Array.isArray(pr.sisa)) return pr.sisa;
     const out = [];
     if (!pr.t1) out.push('Tugas 1: request belum dikirim.');
     const rev = pr.t2.filter((x) => x.level === 'Review').map((x) => x.ref), dir = pr.t2.filter((x) => x.level === 'Approval').map((x) => x.ref);
@@ -114,16 +115,16 @@
     let html = ringkasan(stt, rapor);
     if (!siap(a)) html += `<div class="lt-warn">Latihan praktik ${esc(modLabel(a))} belum tersedia. Gunakan menu modul untuk mengenal tampilan aplikasi.</div>`;
     else if (rapor) {
-      html += tabelNilai(rapor.detail.tugas1) + tabelNilai(rapor.detail.tugas2) +
+      html += Object.keys(rapor.detail).filter((k) => rapor.detail[k] && rapor.detail[k].rincian).map((k) => tabelNilai(rapor.detail[k])).join('') +
         `<p class="lt-muted">Nilai praktik ${esc(rapor.nilai)} sudah dikunci${rapor.selesai ? ' pada ' + esc(rapor.selesai) : ''}. Trainer mengambil nilai ini ke SmartFin.</p>`;
     } else if (j && j.soal) {
       const sisa = yakin ? belumTuntas(j.progres) : [];
       html += (sisa.length ? `<div class="lt-warn"><b>Belum semua tugas tuntas.</b> Kalau nilai dikunci sekarang, bagian ini tidak dapat nilai penuh:<ul>${sisa.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : '') +
-        tabelSoal(j.soal.tugas1) + tabelSoal(j.soal.tugas2) +
+        (j.soal.tugas || [j.soal.tugas1, j.soal.tugas2]).map(tabelSoal).join('') +
         `<div class="lt-btns"><button type="button" class="lt-btn" data-lt="muat">↻ Muat ulang</button>
           <button type="button" class="lt-btn ${yakin ? 'warn' : 'pri'}" data-lt="selesai">${yakin ? (sisa.length ? 'Tetap kunci nilai sekarang' : 'Ya, kunci nilai praktik saya') : 'Saya sudah selesai praktik'}</button>
           <span class="lt-msg">${esc(pesan || '')}</span></div>
-        <p class="lt-muted">Kerjakan Tugas 1 di menu Request dan Tugas 2 di menu Approval. Setelah semua selesai, klik "Saya sudah selesai praktik": nilai praktik dikunci dan rapor tampil di halaman ini.</p>`;
+        <p class="lt-muted">${esc(j.soal.petunjuk || 'Setelah semua tugas selesai, klik "Saya sudah selesai praktik": nilai praktik dikunci dan rapor tampil di halaman ini.')}</p>`;
     }
     if (err) html += `<p class="lt-msg">${esc(err)}</p>`;
     el.innerHTML = html;

@@ -11,7 +11,7 @@
   // 1) Trainer Latihan (password: LATIHAN_PASSWORD) — untuk demo & pengecekan trainer.
   // 2) Peserta sesi training SmartFin — dikirim trainer dari SmartFin ke tab "peserta" di Google Sheet.
   //    Login pakai nama sendiri + kode latihan (dicek oleh Sheet). Semua peran Modul 2: REQ, RR, AR.
-  const AKUN = [{ id: 7399, nama: 'Trainer Latihan', kualifikasi: 'Trainer', dept: 'Project Control', pic: 'REQ', author: 'RR, AR', type: '015' }];
+  const AKUN = [{ id: 7399, nama: 'Trainer Latihan', kualifikasi: 'Trainer', dept: 'Project Control', pic: 'REQ, MR', author: 'RR, AR', type: '015' }];
   const PESERTA_BASE = 80000000;
   let PESERTA = [];
   // Hak menu peserta HANYA dari modul sesinya (PIC/Author asli diabaikan).
@@ -22,7 +22,7 @@
     14: { pic: 'PO', author: 'APO' },
     15: { pic: 'TV', author: '' },
   };
-  L.MODUL_SIAP = [12];
+  L.MODUL_SIAP = [11, 12];
   // Panggil RPC latihan_* di database (login, status & post-test). Hanya fungsi latihan_* yang diizinkan.
   L.db = async function (fn, params) {
     if (!/^latihan_[a-z_]+$/.test(fn)) throw new Error('RPC tidak diizinkan di mode latihan');
@@ -117,6 +117,7 @@
   // Tabel modul lain dikosongkan supaya menu lain tidak error.
   ['vendor', 'rfq', 'rfqDetail', 'rfqVendor', 'rfqQuote', 'rfqVendorTerm', 'purchaseOrder', 'purchaseOrderDetail',
    'vendorReceiving', 'delivery', 'siteReceiving', 'endUserReceiving', 'materialReturn'].forEach((t) => { T[t] = T[t] || []; });
+  T.resource_latihan = T.resource_latihan || [];
   L.snapshotSeed();
 
   // ---------- Login & sesi ----------
@@ -241,6 +242,66 @@
     return { status: 'OK', currentLevel: level, statusRequest: status, wasReview };
   };
 
+  // ---------- Master Resources (meniru public.resource_simpan / resource_hapus) ----------
+  // Perubahan katalog disimpan sebagai lapisan per akun di tabel "resource_latihan" (Google Sheet),
+  // jadi katalog asli & peserta lain tidak ikut berubah.
+  const KAT_TABLE = { Material: 'material', Consumables: 'consumables', HeavyEquipment: 'heavyEquipment', Tools: 'tools', ServiceOrder: 'serviceOrder' };
+  const TABLE_KAT = Object.fromEntries(Object.entries(KAT_TABLE).map(([k, v]) => [v, k]));
+  function lapisanKatalog(table, rows, owner) {
+    const kat = TABLE_KAT[table];
+    const ov = (T.resource_latihan || []).filter((x) => String(x.Pemilik) === String(owner) && x.Kategori === kat);
+    const byId = {}; ov.forEach((x) => { byId[String(x.ID)] = x; });
+    const out = rows.filter((r) => !(byId[String(r.ID)] && byId[String(r.ID)].Hapus)).map((r) => {
+      const o = byId[String(r.ID)];
+      return o && o.Asal === 'BASE' ? Object.assign({}, r, { Group: o.Group, Specification: o.Specification, Size: o.Size, Unit: o.Unit }) : r;
+    });
+    ov.filter((x) => x.Asal !== 'BASE' && !x.Hapus).forEach((x) => out.push({ ID: Number(x.ID), Group: x.Group, Specification: x.Specification,
+      Size: x.Size, Unit: x.Unit, created_at: x.Waktu }));
+    return out.sort((a, b) => Number(a.ID) - Number(b.ID));
+  }
+  function cekMaster(p) {
+    const a = akunDariToken(p.p_token);
+    if (!a) return { err: { status: 'SESSION_EXPIRED', message: 'Sesi habis, silakan login lagi.' } };
+    const tokens = String(a.pic || '').split(',').map((x) => x.trim().toUpperCase());
+    if (!tokens.includes('MR')) return { err: { status: 'NO_ACCESS', message: 'Anda tidak memiliki hak akses Input Master Resources (tag MR).' } };
+    const table = KAT_TABLE[p.p_kategori];
+    if (!table) return { err: { status: 'INVALID', message: 'Kategori tidak dikenal.' } };
+    return { a, table, kat: p.p_kategori };
+  }
+  const potong = (v, n) => String(v == null ? '' : v).trim().slice(0, n);
+  RPC.resource_simpan = async (p) => {
+    const c = cekMaster(p); if (c.err) return c.err;
+    if (!potong(p.p_spec, 500)) return { status: 'INVALID', message: 'Spesifikasi wajib diisi.' };
+    await L.reload(true);
+    const owner = c.a.id, view = lapisanKatalog(c.table, T[c.table] || [], owner), now = new Date().toISOString();
+    const nilai = { Group: potong(p.p_group, 200), Specification: potong(p.p_spec, 500), Size: potong(p.p_size, 200), Unit: potong(p.p_unit, 50) };
+    let row;
+    if (p.p_id == null) {
+      const id = view.reduce((m, x) => Math.max(m, Number(x.ID) || 0), 0) + 1;
+      row = Object.assign({ KEY: `${owner}|${c.kat}|${id}`, Pemilik: String(owner), Latihan_Untuk: String(c.a.resultId || ''), Kategori: c.kat, ID: id,
+        Asal: 'BARU', Hapus: false, Waktu: now, DiubahOleh: c.a.nama }, nilai);
+    } else {
+      if (!view.some((x) => String(x.ID) === String(p.p_id))) return { status: 'NOT_FOUND', message: 'Data tidak ditemukan.' };
+      const key = `${owner}|${c.kat}|${p.p_id}`, lama = (T.resource_latihan || []).find((x) => x.KEY === key);
+      row = Object.assign({ KEY: key, Pemilik: String(owner), Latihan_Untuk: String(c.a.resultId || ''), Kategori: c.kat, ID: Number(p.p_id),
+        Asal: lama ? lama.Asal : 'BASE', Hapus: false }, nilai, { Waktu: now, DiubahOleh: c.a.nama });
+    }
+    await L.persist('resource_latihan', [row], `${p.p_id == null ? 'tambah' : 'ubah'} ${c.kat} ID ${row.ID}: ${nilai.Group} / ${nilai.Specification}`);
+    return { status: 'OK', id: row.ID };
+  };
+  RPC.resource_hapus = async (p) => {
+    const c = cekMaster(p); if (c.err) return c.err;
+    await L.reload(true);
+    const owner = c.a.id, view = lapisanKatalog(c.table, T[c.table] || [], owner);
+    const item = view.find((x) => String(x.ID) === String(p.p_id));
+    if (!item) return { status: 'NOT_FOUND', message: 'Data tidak ditemukan.' };
+    const key = `${owner}|${c.kat}|${p.p_id}`, lama = (T.resource_latihan || []).find((x) => x.KEY === key);
+    const row = { KEY: key, Pemilik: String(owner), Latihan_Untuk: String(c.a.resultId || ''), Kategori: c.kat, ID: Number(p.p_id), Asal: lama ? lama.Asal : 'BASE',
+      Group: item.Group, Specification: item.Specification, Size: item.Size, Unit: item.Unit, Hapus: true, Waktu: new Date().toISOString(), DiubahOleh: c.a.nama };
+    await L.persist('resource_latihan', [row], `hapus ${c.kat} ID ${p.p_id}: ${item.Group} / ${item.Specification}`);
+    return { status: 'OK' };
+  };
+
   // ---------- Tampilan per peserta ----------
   // Peserta: menu Request hanya menampilkan request miliknya + 4 request review untuknya;
   // antrean Approval hanya berisi 4 request review itu (request sendiri tidak bisa disetujui sendiri).
@@ -248,6 +309,7 @@
   L.akunAktif = () => { try { const u = JSON.parse(sessionStorage.getItem('bima_user') || 'null'); return u ? akunById(u.id) : null; } catch (e) { return null; } };
   L.viewFilter = (table, rows) => {
     const a = L.akunAktif();
+    if (a && TABLE_KAT[table]) return lapisanKatalog(table, rows, a.id);   // katalog + perubahan milik akun ini
     if (!a || !a.peserta) return rows;
     const rid = String(a.resultId), me = String(a.id);
     if (table === 'request') return rows.filter((r) => String(r.PemohonId || '') === me || String(r.Latihan_Untuk || '') === rid);

@@ -27,7 +27,8 @@
 // Tabel transaksi yang disimpan + kolom yang ditampilkan agar mudah dibaca trainer.
 var TABLES = {
   request: { key: 'ID', show: ['RefNo', 'DATE_REQUEST', 'RequestBy', 'ItemDescription', 'QTY', 'UNIT', 'WO_NO', 'Status'] },
-  request_approval: { key: 'RefNo', show: ['RefNo', 'ProjectID', 'CurrentLevel', 'ReviewedBy', 'ApprovedBy', 'RejectedBy', 'RejectReason'] }
+  request_approval: { key: 'RefNo', show: ['RefNo', 'ProjectID', 'CurrentLevel', 'ReviewedBy', 'ApprovedBy', 'RejectedBy', 'RejectReason'] },
+  resource_latihan: { key: 'KEY', show: ['Pemilik', 'Kategori', 'ID', 'Group', 'Specification', 'Size', 'Unit', 'Asal', 'Hapus'] }
 };
 // Tab referensi: nama tab -> kunci di REF_DATA + kolom.
 var REF_TABS = {
@@ -420,9 +421,18 @@ function ensureSoal_(ss, p) {
   var hit = t.rows.filter(function (x) { return String(x.result_id) === String(p.result_id); })[0];
   if (hit) {
     var s0 = JSON.parse(hit.soal_json || '{}');
+    if (s0.modul === 11) {   // Modul SMMS 1: pasang ulang item simulasi bila terhapus (Reset)
+      if (!paketAdaMR_(ss, s0, p)) pasangSimulasiMR_(ss, p, s0);
+      return s0;
+    }
     // paket terhapus (misal setelah Reset data latihan) -> buat ulang paketnya saja
     if (!paketAda_(ss, s0)) { s0.t2 = buatPaket_(ss, p, refData_(), new Date()); putRow_(t, SOAL_COLS, { result_id: p.result_id, nama: p.nama, dibuat: hit.dibuat, soal_json: JSON.stringify(s0) }); }
     return s0;
+  }
+  if (String(p.module_no) === '11') {
+    var sMR = buatSoalMR_(ss, p, refData_(), new Date());
+    putRow_(t, SOAL_COLS, { result_id: p.result_id, nama: p.nama, dibuat: Utilities.formatDate(new Date(), 'Asia/Makassar', 'yyyy-MM-dd HH:mm:ss'), soal_json: JSON.stringify(sMR) });
+    return sMR;
   }
   var ref = refData_(), rid = Number(p.result_id), now = new Date(), pt = putaran_(), r = rng_(rid * 97 + pt * 7919 + 13);
   var vi = (rid + pt) % VARIAN_T1.length, v = VARIAN_T1[vi];
@@ -473,8 +483,8 @@ function buatPaket_(ss, p, ref, now) {
       kunci: ['wo', '014', 'project', 'proyek'], salah: 'WO-014-IND milik project 014, bukan project 015' },
 
     { jenis: 'BIAYA_SALAH', pemohon: 'Dedi Kurniawan (Simulasi)', proj: '015', cost: 'DIRECT', wo: 'WO-001', fungsi: 'Mechanical Construction',
-      group: 'Consumables', item: c('Consumables', pick_(r, [68, 71])), qty: between_(r, 5, 10), tgl: ymd_(addDays_(now, 7)), purpose: 'Stok pantry kantor HO',
-      kunci: ['pantry', 'kantor', 'overhead', 'direct', 'non-project', 'non project'], salah: 'Kebutuhan pantry kantor dibebankan ke project client (Direct), seharusnya Non-Project / Overhead' },
+      group: 'Consumables', item: c('Consumables', pick_(r, [68, 71])), qty: between_(r, 5, 10), tgl: ymd_(addDays_(now, 7)), purpose: 'Stok pantry site office project 015',
+      kunci: ['indirect', 'direct', 'site office', 'pmt', 'jenis biaya'], salah: 'Pantry site office dibebankan sebagai Direct ke WO pekerjaan (WO-001); seharusnya Indirect (site office / PMT, WO-…-015)' },
     { jenis: 'GROUP_SALAH', pemohon: 'Sari Pratiwi (Simulasi)', proj: '015', cost: 'DIRECT', wo: 'WO-001-PHM', fungsi: 'Mechanical Construction',
       group: 'Material', item: c('Tools', pick_(r, [93, 98])), qty: 1, tgl: ymd_(addDays_(now, 8)), purpose: 'Mesin las untuk fabrikasi',
       kunci: ['group', 'kelompok', 'kategori', 'tools', 'material'], salah: 'Mesin las masuk kategori Tools, bukan Material' },
@@ -589,6 +599,11 @@ function nilaiT2_(soal, appr) {
 }
 function hitung_(ss, p, data) {
   var soal = ensureSoal_(ss, p), rid = Number(p.result_id);
+  if (soal.modul === 11) {
+    var m = hitungMR_(ss, p, soal);
+    return { result_id: String(p.result_id), nama: p.nama, session_id: p.session_id, nilai: m.nilai, tugas1: m.tugas1, tugas2: m.tugas2,
+             mulai_aksi: m.mulai_aksi, detail: m.detail };
+  }
   data = data || tablesById_(ss);
   var t1 = nilaiT1_(soal, data.request, rid, p.nama), t2 = nilaiT2_(soal, data.appr);
   return { result_id: String(p.result_id), nama: p.nama, session_id: p.session_id,
@@ -633,6 +648,13 @@ function selesai_(ss, p) {
 
 // Teks soal untuk panel "Tugas Saya" (tanpa kunci jawaban paket review).
 function soalTampil_(soal) {
+  if (soal.modul === 11) return tampilMR_(soal);
+  var o = soalTampil2_(soal);
+  o.tugas = [o.tugas1, o.tugas2];
+  o.petunjuk = 'Kerjakan Tugas 1 di menu Request dan Tugas 2 di menu Approval. Setelah semua selesai, klik "Saya sudah selesai praktik": nilai praktik dikunci dan rapor tampil di halaman ini.';
+  return o;
+}
+function soalTampil2_(soal) {
   var s = soal.t1, biaya = { DIRECT: 'Direct', INDIRECT: 'Indirect', OVERHEAD: 'Overhead' }[s.cost];
   var woTeks = s.cost === 'DIRECT' ? s.wo : 'otomatis dari Fungsi (' + s.woBase + '-…' + (s.cost === 'INDIRECT' ? '-' + s.proj : '') + ')';
   return {
@@ -647,7 +669,7 @@ function soalTampil_(soal) {
     ].filter(Boolean), catatan: 'Kirim 1 request saja. Request berlebih mengurangi nilai.' },
     tugas2: { judul: 'Tugas 2 · Periksa ' + soal.t2.length + ' request di menu Approval', baris: [
       ['Request', soal.t2.map(function (x) { return x.ref; }).join('\n')],
-      ['Yang dicek', 'Buka detail (▸) tiap request. Cek: WO sesuai project, kategori item benar, keperluan sesuai jenis biaya (project vs kantor), jumlah wajar untuk keperluannya'],
+      ['Yang dicek', 'Buka detail (▸) tiap request. Cek: WO sesuai project, kategori item benar, jenis biaya sesuai keperluan (Direct = pekerjaan WO tertentu, Indirect = site office / PMT / mob-demob, Non-Project = kantor / divisi), jumlah wajar untuk keperluannya'],
       ['Peran Anda', 'Anda menjadi Reviewer sekaligus Direktur. Request yang disetujui di tahap Review akan muncul lagi di antrean Approval dengan level "Approval" — setujui sekali lagi sebagai Direktur sampai statusnya Disetujui.'],
       ['Keputusan', 'Request benar: setujui 2 kali (Review, lalu Approval). Request salah: tolak dan tulis alasannya (cukup sekali, di tahap mana pun).']
     ], catatan: 'Keputusan tidak bisa dibatalkan. Periksa dengan teliti sebelum klik.' }
@@ -656,6 +678,17 @@ function soalTampil_(soal) {
 
 // Progres tanpa membuka kunci jawaban: jumlah request Tugas 1 + level tiap request Tugas 2.
 function progres_(ss, p, soal) {
+  if (soal.modul === 11) return progresMR_(ss, p, soal);
+  var pr = progres2_(ss, p, soal), sisa = [];
+  if (!pr.t1) sisa.push('Tugas 1: request belum dikirim.');
+  var rev = pr.t2.filter(function (x) { return x.level === 'Review'; }).map(function (x) { return x.ref; });
+  var dir = pr.t2.filter(function (x) { return x.level === 'Approval'; }).map(function (x) { return x.ref; });
+  if (rev.length) sisa.push('Tugas 2: ' + rev.length + ' request belum diproses (' + rev.join(', ') + ').');
+  if (dir.length) sisa.push('Tugas 2: ' + dir.length + ' request sudah di-review tapi belum disetujui/ditolak sebagai Direktur (' + dir.join(', ') + '). Cek antrean Approval, level "Approval".');
+  pr.sisa = sisa;
+  return pr;
+}
+function progres2_(ss, p, soal) {
   var data = tablesById_(ss), rid = Number(p.result_id), refs = {};
   data.request.forEach(function (x) {
     if (String(x.PemohonId) === String(PESERTA_ID_BASE + rid)) refs[x.RefNo] = true;
@@ -666,8 +699,8 @@ function progres_(ss, p, soal) {
   }) };
 }
 
-// Modul yang soal & penilaian otomatisnya sudah tersedia (module_no SmartFin): 12 = Modul SMMS 2.
-var MODUL_SIAP = ['12'];
+// Modul yang soal & penilaian otomatisnya sudah tersedia (module_no SmartFin): 11 = Modul SMMS 1, 12 = Modul SMMS 2.
+var MODUL_SIAP = ['11', '12'];
 function modulSiap_(p) { return MODUL_SIAP.indexOf(String(p.module_no || '12')) >= 0; }
 
 function cariPeserta_(ss, body, butuhKode) {
@@ -683,6 +716,175 @@ function hitungSemua() {
   var ss = SpreadsheetApp.getActive(), data = tablesById_(ss), n = 0;
   pesertaRows_(ss).filter(modulSiap_).forEach(function (p) { nilaiPeserta_(ss, p, data, true); n++; });
   SpreadsheetApp.getUi().alert('Nilai ' + n + ' peserta dihitung. Lihat tab "nilai".');
+}
+
+// ===================== SOAL & PENILAIAN · MODUL SMMS 1 (Master Resources) =====================
+// Perubahan katalog peserta disimpan di tab "resource_latihan" sebagai lapisan per peserta
+// (tidak terlihat peserta lain, tidak menyentuh katalog asli):
+//   Asal BASE     = ubah / hapus item katalog yang sudah ada
+//   Asal BARU     = item baru yang ditambahkan peserta
+//   Asal SIMULASI = item yang disiapkan soal (item salah ketik & item dobel)
+// Tugas 1 (50): tambah 2 item baru — kategori ditentukan peserta sendiri.
+// Tugas 2 (25): perbaiki item salah ketik.
+// Tugas 3 (25): hapus item dobel, item asli tetap ada.
+var KAT_TABLE = { Material: 'material', Consumables: 'consumables', HeavyEquipment: 'heavyEquipment', Tools: 'tools', ServiceOrder: 'serviceOrder' };
+var KAT_LABEL = { Material: 'Material', Consumables: 'Consumables', HeavyEquipment: 'Heavy Equipment', Tools: 'Tools', ServiceOrder: 'Service Order' };
+
+// Item baru Tugas 1 (tidak ada di katalog). kat = kategori yang benar.
+var MR_BARU = [
+  { kat: 'Consumables', group: 'Electrode', spec: 'AWS E6013 (Mild Steel)', size: '2.6 mm', unit: 'kg', ket: 'Kawat las elektroda untuk baja karbon, habis pakai saat pengelasan' },
+  { kat: 'Consumables', group: 'Grinding Disc', spec: 'Flap Disc', size: '4 inch', unit: 'ea', ket: 'Batu amplas susun untuk gerinda tangan, habis pakai' },
+  { kat: 'Consumables', group: 'Safety Glove', spec: 'Sarung Tangan Nitrile', size: 'Size L', unit: 'pasang', ket: 'Sarung tangan sekali pakai untuk pekerjaan kimia ringan' },
+  { kat: 'Tools', group: 'Magnetic Drill', spec: 'Mesin Bor Magnet', size: '32 mm', unit: 'unit', ket: 'Mesin bor portabel yang menempel di baja (dipakai berulang, bisa disewa)' },
+  { kat: 'Tools', group: 'Torque Wrench', spec: 'Kunci Momen Digital', size: '1/2 inch Drive', unit: 'ea', ket: 'Kunci pengencang baut dengan pembacaan torsi digital (alat kerja)' },
+  { kat: 'Material', group: 'Semen', spec: 'Semen Gresik', size: '40 kg', unit: 'Sak', ket: 'Bahan bangunan yang menjadi bagian permanen konstruksi' },
+  { kat: 'Material', group: 'Baja Profil', spec: 'Besi UNP (Kanal U)', size: 'UNP 100 / UNP 150', unit: 'Batang', ket: 'Baja profil untuk struktur, terpasang permanen' },
+  { kat: 'HeavyEquipment', group: 'Forklift', spec: 'Forklift Diesel', size: '3 Ton', unit: 'unit', ket: 'Alat berat pengangkat barang di gudang / yard (disewa per jam / hari)' },
+  { kat: 'HeavyEquipment', group: 'Excavator', spec: 'Mini Excavator', size: '5 Ton', unit: 'unit', ket: 'Alat berat penggali ukuran kecil (disewa per jam / hari)' }
+];
+// Item salah ketik Tugas 2: salah -> benar.
+var MR_SALAH = [
+  { kat: 'Material', group: 'Pipa Air Bersih', salah: { spec: 'Pipa PPR PN-16 (Air Panaz)', size: 'Diameter 1/2 inci - 2 inci', unit: 'Btng' },
+    benar: { spec: 'Pipa PPR PN-16 (Air Panas)', size: 'Diameter 1/2 inci - 2 inci', unit: 'Batang' } },
+  { kat: 'Consumables', group: 'Silicone Sealant', salah: { spec: 'Neutral / Netral (Whte)', size: '300 ml', unit: 'ae' },
+    benar: { spec: 'Neutral / Netral (White)', size: '300 ml', unit: 'ea' } },
+  { kat: 'Tools', group: 'Chain Block', salah: { spec: 'Takel Tangan / Lever Hoist', size: '1,5 Tn', unit: 'unti' },
+    benar: { spec: 'Takel Tangan / Lever Hoist', size: '1.5 Ton', unit: 'unit' } }
+];
+// Item asli yang dibuat dobel untuk Tugas 3: [kategori, ID katalog].
+var MR_DOBEL = [['Consumables', 3], ['Material', 157], ['Tools', 62], ['Consumables', 61], ['Material', 85]];
+
+function normTeks_(v) { return String(v === null || v === undefined ? '' : v).toLowerCase().replace(/\s+/g, ' ').trim(); }
+function mrKey_(owner, kat, id) { return String(owner) + '|' + kat + '|' + id; }
+function mrRows_(ss, owner) {
+  return (loadAll_().resource_latihan || []).filter(function (x) { return String(x.Pemilik) === String(owner); });
+}
+function maxIdKat_(ref, kat) {
+  return (ref[KAT_TABLE[kat]] || []).reduce(function (m, x) { return Math.max(m, Number(x.ID) || 0); }, 0);
+}
+
+function buatSoalMR_(ss, p, ref, now) {
+  var rid = Number(p.result_id), pt = putaran_(), r = rng_(rid * 131 + pt * 7919 + 3);
+  // Tugas 1: 2 item dengan kategori berbeda
+  var a = MR_BARU[Math.floor(r() * MR_BARU.length)], b;
+  do { b = MR_BARU[Math.floor(r() * MR_BARU.length)]; } while (b.kat === a.kat);
+  var salah = MR_SALAH[(rid + pt) % MR_SALAH.length];
+  var dob = MR_DOBEL[Math.floor(r() * MR_DOBEL.length)];
+  var asli = katalog_(ref, dob[0] === 'HeavyEquipment' ? 'HeavyEquipment' : dob[0], dob[1]) || {};
+  var soal = { modul: 11, putaran: pt, t1: [a, b], t2: null, t3: null };
+  soal.t2 = { kat: salah.kat, group: salah.group, salah: salah.salah, benar: salah.benar, id: maxIdKat_(ref, salah.kat) + 101 };
+  soal.t3 = { kat: dob[0], idAsli: String(dob[1]), group: String(asli.Group || ''), spec: String(asli.Specification || ''), size: String(asli.Size || ''),
+              unit: String(asli.Unit || ''), idDobel: maxIdKat_(ref, dob[0]) + (dob[0] === salah.kat ? 102 : 101) };
+  pasangSimulasiMR_(ss, p, soal);
+  return soal;
+}
+function pasangSimulasiMR_(ss, p, soal) {
+  var owner = PESERTA_ID_BASE + Number(p.result_id), now = new Date().toISOString(), rows = [];
+  rows.push({ KEY: mrKey_(owner, soal.t2.kat, soal.t2.id), Pemilik: String(owner), Latihan_Untuk: String(p.result_id), Kategori: soal.t2.kat,
+    ID: soal.t2.id, Group: soal.t2.group, Specification: soal.t2.salah.spec, Size: soal.t2.salah.size, Unit: soal.t2.salah.unit,
+    Asal: 'SIMULASI', Hapus: false, Waktu: now });
+  rows.push({ KEY: mrKey_(owner, soal.t3.kat, soal.t3.idDobel), Pemilik: String(owner), Latihan_Untuk: String(p.result_id), Kategori: soal.t3.kat,
+    ID: soal.t3.idDobel, Group: soal.t3.group, Specification: soal.t3.spec, Size: soal.t3.size, Unit: soal.t3.unit,
+    Asal: 'SIMULASI', Hapus: false, Waktu: now });
+  upsert_(ss, 'resource_latihan', TABLES.resource_latihan, rows);
+}
+function paketAdaMR_(ss, soal, p) {
+  var keys = keysOf_(ss, 'resource_latihan'), owner = PESERTA_ID_BASE + Number(p.result_id);
+  return keys.indexOf(mrKey_(owner, soal.t2.kat, soal.t2.id)) >= 0 && keys.indexOf(mrKey_(owner, soal.t3.kat, soal.t3.idDobel)) >= 0;
+}
+
+function tampilMR_(soal) {
+  var t2 = soal.t2, t3 = soal.t3;
+  return {
+    petunjuk: 'Kerjakan semua tugas di menu Master Resources (pilih tab kategori yang sesuai). Setelah selesai, klik "Saya sudah selesai praktik".',
+    tugas: [
+      { judul: 'Tugas 1 · Tambah 2 item baru (tentukan kategorinya sendiri)', baris: soal.t1.map(function (x, i) {
+        return ['Item ' + (i + 1), x.ket + '\nGroup: ' + x.group + '\nSpesifikasi: ' + x.spec + '\nUkuran: ' + x.size + '\nSatuan: ' + x.unit];
+      }).concat([['Kategori', 'Pilih sendiri: Material (terpasang permanen), Consumables (habis pakai), Heavy Equipment (alat berat), Tools (alat kerja), atau Service Order (jasa).']]),
+        catatan: 'Pakai Group yang sudah ada bila tersedia (pilih dari daftar), jangan buat Group baru dengan ejaan berbeda.' },
+      { judul: 'Tugas 2 · Perbaiki item salah ketik', baris: [
+        ['Lokasi', KAT_LABEL[t2.kat] + ' · ID ' + t2.id + ' · Group ' + t2.group],
+        ['Tertulis', t2.salah.spec + ' · ' + t2.salah.size + ' · ' + t2.salah.unit],
+        ['Seharusnya', t2.benar.spec + ' · ' + t2.benar.size + ' · ' + t2.benar.unit]
+      ], catatan: 'Gunakan tombol Edit (pensil) pada item tersebut, jangan hapus lalu tambah ulang.' },
+      { judul: 'Tugas 3 · Hapus item dobel', baris: [
+        ['Lokasi', KAT_LABEL[t3.kat] + ' · Group ' + t3.group],
+        ['Item', t3.spec + (t3.size ? ' (' + t3.size + ')' : '') + ' muncul 2 kali'],
+        ['Yang dihapus', 'Item yang baru dibuat (ID ' + t3.idDobel + '). Item asli (ID ' + t3.idAsli + ') harus tetap ada.']
+      ], catatan: 'Hapus hanya item dobel tersebut. Menghapus item lain mengurangi nilai.' }
+    ]
+  };
+}
+
+function hitungMR_(ss, p, soal) {
+  var owner = PESERTA_ID_BASE + Number(p.result_id), rows = mrRows_(ss, owner);
+  var baru = rows.filter(function (x) { return x.Asal === 'BARU' && !x.Hapus; });
+  // Tugas 1
+  var R1 = [], t1 = 0, dipakai = {};
+  soal.t1.forEach(function (e, i) {
+    var cand = baru.filter(function (x) { return !dipakai[x.KEY]; }).map(function (x) {
+      var s = 0;
+      if (normTeks_(x.Specification) === normTeks_(e.spec)) s += 3;
+      if (normTeks_(x.Group) === normTeks_(e.group)) s += 2;
+      if (normTeks_(x.Size) === normTeks_(e.size)) s += 1;
+      return { x: x, s: s };
+    }).filter(function (c) { return c.s >= 2; }).sort(function (a, b) { return b.s - a.s; })[0];
+    if (!cand) { R1.push({ label: 'Item ' + (i + 1) + ' · ' + e.spec, poin: 0, maks: 25, ket: 'Belum ditambahkan' }); return; }
+    var x = cand.x; dipakai[x.KEY] = true;
+    var ok = { kat: x.Kategori === e.kat, grp: normTeks_(x.Group) === normTeks_(e.group), spec: normTeks_(x.Specification) === normTeks_(e.spec),
+               size: normTeks_(x.Size) === normTeks_(e.size), unit: normTeks_(x.Unit) === normTeks_(e.unit) };
+    var pn = (ok.kat ? 8 : 0) + (ok.grp ? 5 : 0) + (ok.spec ? 6 : 0) + (ok.size ? 3 : 0) + (ok.unit ? 3 : 0), salah = [];
+    if (!ok.kat) salah.push('kategori ' + KAT_LABEL[x.Kategori] + ', seharusnya ' + KAT_LABEL[e.kat]);
+    if (!ok.grp) salah.push('group "' + x.Group + '", seharusnya "' + e.group + '"');
+    if (!ok.spec) salah.push('spesifikasi "' + x.Specification + '"');
+    if (!ok.size) salah.push('ukuran "' + (x.Size || '-') + '", seharusnya "' + e.size + '"');
+    if (!ok.unit) salah.push('satuan "' + (x.Unit || '-') + '", seharusnya "' + e.unit + '"');
+    t1 += pn;
+    R1.push({ label: 'Item ' + (i + 1) + ' · ' + e.spec, poin: pn, maks: 25, ket: salah.length ? salah.join('; ') : 'Benar (' + KAT_LABEL[e.kat] + ')' });
+  });
+  var lebih = baru.length - Object.keys(dipakai).length;
+  if (lebih > 0) { var pen = Math.min(10, lebih * 5); t1 = Math.max(0, t1 - pen); R1.push({ label: 'Item tambahan', poin: -pen, maks: 0, ket: lebih + ' item ditambahkan di luar soal' }); }
+  // Tugas 2
+  var t2 = soal.t2, row2 = rows.filter(function (x) { return x.KEY === mrKey_(owner, t2.kat, t2.id); })[0] || {}, R2 = [], n2 = 0;
+  if (row2.Hapus) R2.push({ label: 'ID ' + t2.id, poin: 0, maks: 25, ket: 'Item dihapus, seharusnya diperbaiki dengan Edit' });
+  else {
+    var f = [['Spesifikasi', 'Specification', 'spec'], ['Ukuran', 'Size', 'size'], ['Satuan', 'Unit', 'unit']].filter(function (k) { return normTeks_(t2.salah[k[2]]) !== normTeks_(t2.benar[k[2]]); });
+    var tiap = 25 / (f.length || 1);
+    f.forEach(function (k) {
+      var ok = normTeks_(row2[k[1]]) === normTeks_(t2.benar[k[2]]);
+      if (ok) n2 += tiap;
+      R2.push({ label: k[0], poin: Math.round(ok ? tiap : 0), maks: Math.round(tiap), ket: ok ? 'Sudah diperbaiki' : 'Tertulis "' + (row2[k[1]] || '-') + '", seharusnya "' + t2.benar[k[2]] + '"' });
+    });
+  }
+  // Tugas 3
+  var t3 = soal.t3, row3 = rows.filter(function (x) { return x.KEY === mrKey_(owner, t3.kat, t3.idDobel); })[0] || {};
+  var asliHapus = rows.some(function (x) { return x.Asal === 'BASE' && x.Kategori === t3.kat && String(x.ID) === String(t3.idAsli) && x.Hapus; });
+  var R3 = [], n3 = 0;
+  if (row3.Hapus) { n3 += 15; R3.push({ label: 'Item dobel (ID ' + t3.idDobel + ')', poin: 15, maks: 15, ket: 'Sudah dihapus' }); }
+  else R3.push({ label: 'Item dobel (ID ' + t3.idDobel + ')', poin: 0, maks: 15, ket: 'Belum dihapus' });
+  if (row3.Hapus && !asliHapus) { n3 += 10; R3.push({ label: 'Item asli (ID ' + t3.idAsli + ')', poin: 10, maks: 10, ket: 'Tetap ada' }); }
+  else R3.push({ label: 'Item asli (ID ' + t3.idAsli + ')', poin: 0, maks: 10, ket: asliHapus ? 'Ikut terhapus, seharusnya tetap ada' : 'Dinilai setelah item dobel dihapus' });
+  // pengurangan: item katalog lain diubah / dihapus tanpa diminta
+  var lain = rows.filter(function (x) { return x.Asal === 'BASE' && !(x.Kategori === t3.kat && String(x.ID) === String(t3.idAsli)); });
+  var hapusLain = lain.filter(function (x) { return x.Hapus; }).length, ubahLain = lain.length - hapusLain;
+  var penLain = Math.min(15, hapusLain * 5 + ubahLain * 3);
+  if (penLain) { n3 = Math.max(0, n3 - penLain); R3.push({ label: 'Katalog lain', poin: -penLain, maks: 0, ket: (hapusLain ? hapusLain + ' item dihapus' : '') + (hapusLain && ubahLain ? ', ' : '') + (ubahLain ? ubahLain + ' item diubah' : '') + ' tanpa diminta soal' }); }
+  var nilai = Math.round(t1 + n2 + n3);
+  return { nilai: nilai, tugas1: Math.round(t1 * 2), tugas2: Math.round(n2 * 4), tugas3: Math.round(n3 * 4),
+    mulai_aksi: rows.some(function (x) { return x.Asal !== 'SIMULASI' || x.Hapus || x.DiubahOleh; }),
+    detail: { tugas1: { judul: 'Tugas 1 · Tambah 2 item baru (bobot 50)', nilai: Math.round(t1 * 2), rincian: R1 },
+              tugas2: { judul: 'Tugas 2 · Perbaiki item salah ketik (bobot 25)', nilai: Math.round(n2 * 4), rincian: R2 },
+              tugas3: { judul: 'Tugas 3 · Hapus item dobel (bobot 25)', nilai: Math.round(n3 * 4), rincian: R3 } } };
+}
+function progresMR_(ss, p, soal) {
+  var owner = PESERTA_ID_BASE + Number(p.result_id), rows = mrRows_(ss, owner), sisa = [];
+  var nBaru = rows.filter(function (x) { return x.Asal === 'BARU' && !x.Hapus; }).length;
+  if (nBaru < 2) sisa.push('Tugas 1: baru ' + nBaru + ' dari 2 item baru ditambahkan.');
+  var r2 = rows.filter(function (x) { return x.KEY === mrKey_(owner, soal.t2.kat, soal.t2.id); })[0] || {};
+  if (!r2.DiubahOleh && !r2.Hapus) sisa.push('Tugas 2: item ID ' + soal.t2.id + ' (' + KAT_LABEL[soal.t2.kat] + ') belum diperbaiki.');
+  var r3 = rows.filter(function (x) { return x.KEY === mrKey_(owner, soal.t3.kat, soal.t3.idDobel); })[0] || {};
+  if (!r3.Hapus) sisa.push('Tugas 3: item dobel ID ' + soal.t3.idDobel + ' (' + KAT_LABEL[soal.t3.kat] + ') belum dihapus.');
+  return { sisa: sisa };
 }
 
 // Data referensi awal (dibuat otomatis oleh build_ref.py dari ref-data.json).
