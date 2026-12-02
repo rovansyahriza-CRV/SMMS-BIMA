@@ -28,7 +28,13 @@
 var TABLES = {
   request: { key: 'ID', show: ['RefNo', 'DATE_REQUEST', 'RequestBy', 'ItemDescription', 'QTY', 'UNIT', 'WO_NO', 'Status'] },
   request_approval: { key: 'RefNo', show: ['RefNo', 'ProjectID', 'CurrentLevel', 'ReviewedBy', 'ApprovedBy', 'RejectedBy', 'RejectReason'] },
-  resource_latihan: { key: 'KEY', show: ['Pemilik', 'Kategori', 'ID', 'Group', 'Specification', 'Size', 'Unit', 'Asal', 'Hapus'] }
+  resource_latihan: { key: 'KEY', show: ['Pemilik', 'Kategori', 'ID', 'Group', 'Specification', 'Size', 'Unit', 'Asal', 'Hapus'] },
+  vendor: { key: 'VendorID', show: ['VendorName', 'Catagory', 'Email', 'NPWP', 'Status', 'Latihan_Untuk', 'DidaftarkanOleh', 'RejectReason'] },
+  rfq: { key: 'RFQID', show: ['NoRFQ', 'CreatedBy', 'Status', 'DeliveryPoint', 'Latihan_Untuk'] },
+  rfqDetail: { key: 'RFQDetailID', show: ['RFQID', 'RequestID', 'ItemDescription', 'Qty', 'Unit', 'Latihan_Untuk'] },
+  rfqVendor: { key: 'RFQVendorID', show: ['RFQID', 'VendorID', 'Status', 'ConfirmationStatus', 'ManagementApproval', 'Notes', 'Latihan_Untuk'] },
+  rfqQuote: { key: 'RFQQuoteID', show: ['RFQDetailID', 'VendorID', 'UnitPrice', 'Qty', 'VendorDeliveryDate', 'IsSelected', 'Latihan_Untuk'] },
+  rfqVendorTerm: { key: 'RFQVendorID', show: ['MobilisasiCost', 'OtherServiceCost', 'PPNAmount', 'PaymentTermType', 'DPPercentage', 'Latihan_Untuk'] }
 };
 // Tab referensi: nama tab -> kunci di REF_DATA + kolom.
 var REF_TABS = {
@@ -246,6 +252,17 @@ function doPost(e) {
         return json_({ ok: true, saved: n });
       } finally { lk.releaseLock(); }
     }
+    if (body.action === 'upsertMany') {   // beberapa tabel sekaligus (Modul SMMS 3)
+      var items = Array.isArray(body.items) ? body.items.slice(0, 10) : [];
+      for (var k = 0; k < items.length; k++) if (!TABLES[items[k].table]) return json_({ ok: false, message: 'Tabel tidak diizinkan: ' + items[k].table });
+      var lockM = LockService.getScriptLock(); lockM.waitLock(20000);
+      try {
+        var ssM = SpreadsheetApp.getActive();
+        items.forEach(function (it) { upsert_(ssM, it.table, TABLES[it.table], (Array.isArray(it.rows) ? it.rows : []).slice(0, MAX_ROWS_PER_CALL)); });
+        log_(ssM, String(body.akun || '-').slice(0, 80), String(body.aksi || 'simpan data').slice(0, 300));
+      } finally { lockM.releaseLock(); }
+      return json_({ ok: true, saved: items.length });
+    }
     if (body.action !== 'upsert') return json_({ ok: false, message: 'Aksi tidak dikenal' });
     var cfg = TABLES[body.table];
     if (!cfg) return json_({ ok: false, message: 'Tabel tidak diizinkan: ' + body.table });
@@ -421,6 +438,10 @@ function ensureSoal_(ss, p) {
   var hit = t.rows.filter(function (x) { return String(x.result_id) === String(p.result_id); })[0];
   if (hit) {
     var s0 = JSON.parse(hit.soal_json || '{}');
+    if (s0.modul === 13) {   // Modul SMMS 3: pasang ulang vendor & request simulasi bila terhapus
+      if (!paketAda3_(ss, s0)) pasangSimulasi3_(ss, p, s0);
+      return s0;
+    }
     if (s0.modul === 11) {   // Modul SMMS 1: pasang ulang item simulasi bila terhapus (Reset)
       if (!paketAdaMR_(ss, s0, p)) pasangSimulasiMR_(ss, p, s0);
       return s0;
@@ -428,6 +449,11 @@ function ensureSoal_(ss, p) {
     // paket terhapus (misal setelah Reset data latihan) -> buat ulang paketnya saja
     if (!paketAda_(ss, s0)) { s0.t2 = buatPaket_(ss, p, refData_(), new Date()); putRow_(t, SOAL_COLS, { result_id: p.result_id, nama: p.nama, dibuat: hit.dibuat, soal_json: JSON.stringify(s0) }); }
     return s0;
+  }
+  if (String(p.module_no) === '13') {
+    var s3 = buatSoal3_(ss, p, refData_(), new Date());
+    putRow_(t, SOAL_COLS, { result_id: p.result_id, nama: p.nama, dibuat: Utilities.formatDate(new Date(), 'Asia/Makassar', 'yyyy-MM-dd HH:mm:ss'), soal_json: JSON.stringify(s3) });
+    return s3;
   }
   if (String(p.module_no) === '11') {
     var sMR = buatSoalMR_(ss, p, refData_(), new Date());
@@ -599,8 +625,8 @@ function nilaiT2_(soal, appr) {
 }
 function hitung_(ss, p, data) {
   var soal = ensureSoal_(ss, p), rid = Number(p.result_id);
-  if (soal.modul === 11) {
-    var m = hitungMR_(ss, p, soal);
+  if (soal.modul === 11 || soal.modul === 13) {
+    var m = soal.modul === 13 ? hitung3_(ss, p, soal) : hitungMR_(ss, p, soal);
     return { result_id: String(p.result_id), nama: p.nama, session_id: p.session_id, nilai: m.nilai, tugas1: m.tugas1, tugas2: m.tugas2,
              mulai_aksi: m.mulai_aksi, detail: m.detail };
   }
@@ -649,6 +675,7 @@ function selesai_(ss, p) {
 // Teks soal untuk panel "Tugas Saya" (tanpa kunci jawaban paket review).
 function soalTampil_(soal) {
   if (soal.modul === 11) return tampilMR_(soal);
+  if (soal.modul === 13) return tampil3_(soal);
   var o = soalTampil2_(soal);
   o.tugas = [o.tugas1, o.tugas2];
   o.petunjuk = 'Kerjakan Tugas 1 di menu Request dan Tugas 2 di menu Approval. Setelah semua selesai, klik "Saya sudah selesai praktik": nilai praktik dikunci dan rapor tampil di halaman ini.';
@@ -679,6 +706,7 @@ function soalTampil2_(soal) {
 // Progres tanpa membuka kunci jawaban: jumlah request Tugas 1 + level tiap request Tugas 2.
 function progres_(ss, p, soal) {
   if (soal.modul === 11) return progresMR_(ss, p, soal);
+  if (soal.modul === 13) return progres3_(ss, p, soal);
   var pr = progres2_(ss, p, soal), sisa = [];
   if (!pr.t1) sisa.push('Tugas 1: request belum dikirim.');
   var rev = pr.t2.filter(function (x) { return x.level === 'Review'; }).map(function (x) { return x.ref; });
@@ -699,8 +727,8 @@ function progres2_(ss, p, soal) {
   }) };
 }
 
-// Modul yang soal & penilaian otomatisnya sudah tersedia (module_no SmartFin): 11 = Modul SMMS 1, 12 = Modul SMMS 2.
-var MODUL_SIAP = ['11', '12'];
+// Modul yang soal & penilaian otomatisnya sudah tersedia (module_no SmartFin): 11–13 = Modul SMMS 1–3.
+var MODUL_SIAP = ['11', '12', '13'];
 function modulSiap_(p) { return MODUL_SIAP.indexOf(String(p.module_no || '12')) >= 0; }
 
 function cariPeserta_(ss, body, butuhKode) {
@@ -884,6 +912,334 @@ function progresMR_(ss, p, soal) {
   if (!r2.DiubahOleh && !r2.Hapus) sisa.push('Tugas 2: item ID ' + soal.t2.id + ' (' + KAT_LABEL[soal.t2.kat] + ') belum diperbaiki.');
   var r3 = rows.filter(function (x) { return x.KEY === mrKey_(owner, soal.t3.kat, soal.t3.idDobel); })[0] || {};
   if (!r3.Hapus) sisa.push('Tugas 3: item dobel ID ' + soal.t3.idDobel + ' (' + KAT_LABEL[soal.t3.kat] + ') belum dihapus.');
+  return { sisa: sisa };
+}
+
+// ===================== SOAL & PENILAIAN · MODUL SMMS 3 (Vendor, RFQ & Seleksi) =====================
+// Data peserta di tab vendor / rfq / rfqDetail / rfqVendor / rfqQuote / rfqVendorTerm (kolom Latihan_Untuk).
+// Tugas 1 (30): daftarkan 1 vendor baru + periksa 3 vendor simulasi (2 benar, 1 jebakan).
+// Tugas 2 (20): buat 1 RFQ dari request yang ditentukan, undang 3 vendor, isi delivery point.
+// Tugas 3 (25): input penawaran 3 vendor sesuai lembar penawaran.
+// Tugas 4 (25): usulkan pemenang sesuai aturan (termurah yang tepat waktu) + approval seleksi (ASV).
+var V3_VENDOR_BARU = [
+  { VendorName: 'PT Tirta Kencana Teknik', AuthorizeName: 'Bambang Sutrisno', AuthorizeID: 'Direktur', Specialist: 'Pompa, valve & aksesoris pipa',
+    Catagory: 'Material', Address: 'Jl. Ahmad Yani No. 45, Samarinda', ContactNo: '0541-201145', Email: 'sales@tirtakencana-latihan.id',
+    NPWP: '07.111.222.3-721.000', Bank: 'Bank Mandiri', RekeningNo: '1480055667788' },
+  { VendorName: 'CV Anugrah Las Sejahtera', AuthorizeName: 'Rudi Hartanto', AuthorizeID: 'Pemilik', Specialist: 'Kawat las, gas & consumables bengkel',
+    Catagory: 'Consumables', Address: 'Jl. Sudirman No. 17, Balikpapan', ContactNo: '0542-302217', Email: 'order@anugrahlas-latihan.id',
+    NPWP: '08.222.333.4-722.000', Bank: 'BRI', RekeningNo: '0023011122334' },
+  { VendorName: 'PT Borneo Power Tools', AuthorizeName: 'Felix Gunawan', AuthorizeID: 'Direktur Utama', Specialist: 'Mesin las, gerinda & kompresor',
+    Catagory: 'Tools', Address: 'Jl. Imam Bonjol No. 9, Samarinda', ContactNo: '0541-403309', Email: 'info@borneopower-latihan.id',
+    NPWP: '09.333.444.5-723.000', Bank: 'BCA', RekeningNo: '7850998877' },
+  { VendorName: 'CV Prima Safety Kaltim', AuthorizeName: 'Nurul Hidayah', AuthorizeID: 'Direktur', Specialist: 'APD, rambu & perlengkapan K3',
+    Catagory: 'Consumables', Address: 'Jl. Pangeran Antasari No. 30, Samarinda', ContactNo: '0541-504430', Email: 'cs@primasafety-latihan.id',
+    NPWP: '10.444.555.6-724.000', Bank: 'BNI', RekeningNo: '0091122334' },
+  { VendorName: 'PT Mitra Crane Nusantara', AuthorizeName: 'Hasan Basri', AuthorizeID: 'Direktur Operasional', Specialist: 'Sewa crane & trailer',
+    Catagory: 'HeavyEquipment', Address: 'Jl. Mulawarman No. 77, Balikpapan', ContactNo: '0542-605577', Email: 'rental@mitracrane-latihan.id',
+    NPWP: '11.555.666.7-725.000', Bank: 'Bank Mandiri', RekeningNo: '1480033445566' }
+];
+// Vendor simulasi yang datanya benar (pilih 2).
+var V3_SIM_BENAR = [
+  { VendorName: 'PT Cahaya Logam Utama', Catagory: 'Material', Specialist: 'Plat, besi siku & baja ringan', Email: 'sales@cahayalogam-latihan.id',
+    NPWP: '12.666.777.8-726.000', ContactNo: '0541-611001', Address: 'Jl. Bhayangkara No. 2, Samarinda', AuthorizeName: 'Sugianto', AuthorizeID: 'Direktur', Bank: 'BCA', RekeningNo: '7851112233' },
+  { VendorName: 'CV Sumber Gas Abadi', Catagory: 'Consumables', Specialist: 'Gas industri (oksigen, argon, LPG)', Email: 'order@sumbergas-latihan.id',
+    NPWP: '13.777.888.9-727.000', ContactNo: '0542-622002', Address: 'Jl. Marsma Iswahyudi No. 14, Balikpapan', AuthorizeName: 'Wahyu Pratama', AuthorizeID: 'Pemilik', Bank: 'BRI', RekeningNo: '0023014455667' },
+  { VendorName: 'PT Kalimantan Teknik Instrumen', Catagory: 'Tools', Specialist: 'Alat ukur & kalibrasi', Email: 'info@kaltekins-latihan.id',
+    NPWP: '14.888.999.0-728.000', ContactNo: '0541-633003', Address: 'Jl. Kesuma Bangsa No. 6, Samarinda', AuthorizeName: 'Irawati', AuthorizeID: 'Direktur', Bank: 'Bank Mandiri', RekeningNo: '1480077889900' },
+  { VendorName: 'CV Mandiri Jaya Scaffolding', Catagory: 'Tools', Specialist: 'Sewa & jual scaffolding', Email: 'rent@mjscaffold-latihan.id',
+    NPWP: '15.999.000.1-729.000', ContactNo: '0542-644004', Address: 'Jl. Jenderal Sudirman No. 120, Balikpapan', AuthorizeName: 'Andreas', AuthorizeID: 'Direktur', Bank: 'BNI', RekeningNo: '0093344556' }
+];
+// Vendor simulasi jebakan (pilih 1).
+var V3_SIM_JEBAKAN = [
+  { jenis: 'DUPLIKAT', VendorName: 'PT. Sinar Teknik Mandiri Kaltim', Catagory: 'Consumables', Specialist: 'Consumables las & gerinda',
+    Email: 'sales@sinarteknik-latihan.id', NPWP: '01.234.567.8-721.000', ContactNo: '0541-731100', Address: 'Jl. Juanda No. 12, Samarinda',
+    AuthorizeName: 'Hendra Wijaya', AuthorizeID: 'Direktur', Bank: 'Bank Mandiri', RekeningNo: '1480011223344',
+    kunci: ['duplikat', 'dobel', 'ganda', 'sudah terdaftar', 'sudah ada', 'sama', 'npwp', 'email', 'sinar'],
+    salah: 'NPWP & email sama dengan PT Sinar Teknik Mandiri yang sudah terdaftar (vendor dobel)' },
+  { jenis: 'NPWP_SALAH', VendorName: 'CV Rajawali Teknik Mandiri', Catagory: 'Tools', Specialist: 'Power tools & spare part',
+    Email: 'sales@rajawaliteknik-latihan.id', NPWP: '16.123.45-7', ContactNo: '0541-655005', Address: 'Jl. Dr. Soetomo No. 8, Samarinda',
+    AuthorizeName: 'Joni Iskandar', AuthorizeID: 'Pemilik', Bank: 'BRI', RekeningNo: '0023017788990',
+    kunci: ['npwp', 'tidak valid', 'salah', 'kurang', 'digit', 'format', 'tidak lengkap'],
+    salah: 'NPWP tidak valid (harus 15 digit: 00.000.000.0-000.000)' },
+  { jenis: 'TIDAK_LENGKAP', VendorName: 'PT Sentosa Abadi Supply', Catagory: 'Multi Kategori', Specialist: 'General supplier',
+    Email: 'sentosaabadi.supply@gmail.com', NPWP: '', ContactNo: '0812-5566-7788', Address: '',
+    AuthorizeName: '', AuthorizeID: '', Bank: '', RekeningNo: '',
+    kunci: ['lengkap', 'kosong', 'npwp', 'rekening', 'bank', 'alamat', 'data', 'dokumen'],
+    salah: 'Data tidak lengkap: NPWP, alamat, penanggung jawab & rekening kosong' }
+];
+// Paket RFQ: 2 item request utama + 1 request pengecoh. vendor = 3 vendor contoh yang diundang.
+var V3_PAKET = [
+  { judul: 'consumables las', proj: '015', wo: 'WO-001-PHM', items: [['Consumables', 3, [40, 80], 46000], ['Consumables', 1, [60, 150], 12500]],
+    pengecoh: ['Tools', 62, 2], vendor: [701, 703, 705], tujuan: 'Gudang Site Tanjung Batu', kunci: ['tanjung batu'] },
+  { judul: 'APD pekerja', proj: '015', wo: 'WO-001', items: [['Consumables', 61, [100, 240], 9500], ['Consumables', 64, [20, 40], 185000]],
+    pengecoh: ['Consumables', 68, 10], vendor: [702, 703, 701], tujuan: 'Site Office Tanjung Batu', kunci: ['tanjung batu'] },
+  { judul: 'material pipa air', proj: '015', wo: 'WO-001-PHM', items: [['Material', 79, [30, 60], 98000], ['Material', 85, [10, 24], 145000]],
+    pengecoh: ['Material', 157, 40], vendor: [704, 703, 701], tujuan: 'Gudang Site Tanjung Batu', kunci: ['tanjung batu'] }
+];
+var V3_VENDOR_NAMA = { 701: 'PT Sinar Teknik Mandiri', 702: 'CV Borneo Safety Supply', 703: 'PT Mahakam Mitra Abadi', 704: 'PT Kaltim Baja Perkasa', 705: 'CV Delta Pratama Teknik', 706: 'PT Samarinda Alat Berat' };
+var V3_TERMIN = [['Net 30', null], ['DP + Pelunasan', 30], ['Net 14', null]];
+
+function v3Id_(rid, base, i) { return base + Number(rid) * 10 + i; }
+function rupiah_(n) { return 'Rp ' + Math.round(Number(n) || 0).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.'); }
+function bulat500_(n) { return Math.round(n / 500) * 500; }
+
+function buatSoal3_(ss, p, ref, now) {
+  var rid = Number(p.result_id), pt = putaran_(), r = rng_(rid * 211 + pt * 6151 + 17);
+  var baru = V3_VENDOR_BARU[(rid + pt) % V3_VENDOR_BARU.length];
+  var a = Math.floor(r() * V3_SIM_BENAR.length), b = (a + 1 + Math.floor(r() * (V3_SIM_BENAR.length - 1))) % V3_SIM_BENAR.length;
+  var jeb = V3_SIM_JEBAKAN[Math.floor(r() * V3_SIM_JEBAKAN.length)];
+  var sim = [V3_SIM_BENAR[a], V3_SIM_BENAR[b], jeb].map(function (x, i) {
+    return { id: v3Id_(rid, 960000000, i), nama: x.VendorName, benar: !x.jenis, jenis: x.jenis || 'BENAR', kunci: x.kunci || [], salah: x.salah || '', data: x };
+  });
+  for (var i = sim.length - 1; i > 0; i--) { var j = Math.floor(r() * (i + 1)); var tmp = sim[i]; sim[i] = sim[j]; sim[j] = tmp; }
+
+  var pk = V3_PAKET[(rid + pt + 1) % V3_PAKET.length], butuh = ymd_(addDays_(now, 21)), ymd = ymd_(now).replace(/-/g, '');
+  var items = pk.items.map(function (e, k) {
+    var it = katalog_(ref, e[0], e[1]) || { ID: e[1], Group: e[0], Specification: e[0] + ' #' + e[1], Size: '', Unit: 'ea' };
+    return { reqId: v3Id_(rid, 970000000, k), group: e[0], itemId: Number(it.ID), desc: itemDesc_(it), unit: String(it.Unit || 'ea'),
+             qty: between_(r, e[2][0], e[2][1]), dasar: e[3] };
+  });
+  var pg = katalog_(ref, pk.pengecoh[0], pk.pengecoh[1]) || { ID: pk.pengecoh[1], Group: pk.pengecoh[0], Specification: pk.pengecoh[0], Size: '', Unit: 'ea' };
+  var pengecoh = { reqId: v3Id_(rid, 970000000, 5), group: pk.pengecoh[0], itemId: Number(pg.ID), desc: itemDesc_(pg), unit: String(pg.Unit || 'ea'), qty: pk.pengecoh[2] };
+  var t2 = { ref: 'BIMA/REQ/' + ymd + '-' + (6000 + (rid * 3 + pt) % 3900), refPengecoh: 'BIMA/REQ/' + ymd + '-' + (6000 + (rid * 3 + pt + 1950) % 3900),
+             proj: pk.proj, wo: pk.wo, items: items, pengecoh: pengecoh, vendor: pk.vendor.slice(), tujuan: pk.tujuan, kunci: pk.kunci, butuh: butuh, judul: pk.judul };
+
+  // Lembar penawaran: peran TRAP (termurah tapi terlambat), MENANG (termurah yang tepat waktu), MAHAL.
+  var peran = ['TRAP', 'MENANG', 'MAHAL'];
+  for (var q = peran.length - 1; q > 0; q--) { var w = Math.floor(r() * (q + 1)); var t0 = peran[q]; peran[q] = peran[w]; peran[w] = t0; }
+  var faktor = { TRAP: 0.86, MENANG: 0.94, MAHAL: 1.06 }, mobil = { TRAP: 0, MENANG: 250000, MAHAL: 350000 };
+  var kirim = { TRAP: ymd_(addDays_(now, 28)), MENANG: ymd_(addDays_(now, 18)), MAHAL: ymd_(addDays_(now, 16)) };
+  var termin = V3_TERMIN.slice(); for (var u = termin.length - 1; u > 0; u--) { var z = Math.floor(r() * (u + 1)); var t1 = termin[u]; termin[u] = termin[z]; termin[z] = t1; }
+  var quotes, ok = false, coba = 0;
+  while (!ok && coba < 20) {
+    coba++;
+    quotes = t2.vendor.map(function (vid, k) {
+      var pr = peran[k], harga = items.map(function (it) { return { reqId: it.reqId, harga: bulat500_(it.dasar * faktor[pr] * (0.97 + r() * 0.06)) }; });
+      var sub = 0; harga.forEach(function (h, n) { sub += h.harga * items[n].qty; });
+      var tot = Math.round((sub + mobil[pr]) * 1.11);
+      return { vendorId: vid, nama: V3_VENDOR_NAMA[vid], peran: pr, harga: harga, kirim: kirim[pr], mob: mobil[pr], termin: termin[k][0], dp: termin[k][1], total: tot };
+    });
+    var by = {}; quotes.forEach(function (x) { by[x.peran] = x; });
+    ok = by.TRAP.total < by.MENANG.total && by.MENANG.total < by.MAHAL.total;
+  }
+  var menang = quotes.filter(function (x) { return x.peran === 'MENANG'; })[0], trap = quotes.filter(function (x) { return x.peran === 'TRAP'; })[0];
+  var soal = { modul: 13, putaran: pt, t1: { baru: baru, sim: sim }, t2: t2, t3: quotes, t4: { menang: menang.vendorId, trap: trap.vendorId } };
+  pasangSimulasi3_(ss, p, soal);
+  return soal;
+}
+
+function pasangSimulasi3_(ss, p, soal) {
+  var rid = String(p.result_id), now = new Date().toISOString(), today = ymd_(new Date());
+  var vRows = soal.t1.sim.map(function (s) {
+    var d = s.data;
+    return { VendorID: s.id, VendorName: d.VendorName, AuthorizeName: d.AuthorizeName || null, AuthorizeID: d.AuthorizeID || null, Specialist: d.Specialist || null,
+      Catagory: d.Catagory || null, Address: d.Address || null, ContactNo: d.ContactNo || null, Email: d.Email || null, NPWP: d.NPWP || null,
+      RekeningNo: d.RekeningNo || null, Bank: d.Bank || null, Status: 'Review', VendorListDate: now, Latihan_Untuk: rid, DidaftarkanOleh: 'Pendaftar Simulasi' };
+  });
+  var t2 = soal.t2, rq = function (x, ref, k) {
+    return { ID: x.reqId, DATE_REQUEST: today, PROJECTID: Number(t2.proj), Area: null, WO_NO: t2.wo, ItemGroup: x.group, ItemID: x.itemId,
+      ItemDescription: x.desc, QTY: x.qty, UNIT: x.unit, Duration: null, DurUnit: '', Purpose: 'Kebutuhan ' + t2.judul + ' (simulasi Modul 3)',
+      ExpectedDate: t2.butuh, CostType: 'DIRECT', CostFunction: 'Mechanical Construction', Status: 'Disetujui', RequestBy: 'Pemohon Simulasi',
+      PemohonId: 0, Latihan_Untuk: rid, RefNo: ref, created_at: now };
+  };
+  var rRows = t2.items.map(function (x, k) { return rq(x, t2.ref, k); }).concat([rq(t2.pengecoh, t2.refPengecoh, 5)]);
+  upsert_(ss, 'vendor', TABLES.vendor, vRows);
+  upsert_(ss, 'request', TABLES.request, rRows);
+}
+function paketAda3_(ss, soal) {
+  var kv = keysOf_(ss, 'vendor'), kr = keysOf_(ss, 'request');
+  return soal.t1.sim.every(function (s) { return kv.indexOf(String(s.id)) >= 0; }) && kr.indexOf(String(soal.t2.items[0].reqId)) >= 0;
+}
+
+function tampil3_(soal) {
+  var b = soal.t1.baru, t2 = soal.t2, kat = { HeavyEquipment: 'Heavy Equipment' };
+  return {
+    petunjuk: 'Urutan kerja: Tugas 1 di menu Vendor → Tugas 2 di menu Buat RFQ → Tugas 3 di menu Input Penawaran Vendor → Tugas 4 di menu Seleksi Vendor RFQ lalu Approval Seleksi Vendor. Setelah semua selesai, klik "Saya sudah selesai praktik".',
+    tugas: [
+      { judul: 'Tugas 1 · Vendor (bobot 30)', baris: [
+        ['1a · Daftarkan vendor baru', 'Klik "Registrasi Vendor Baru" lalu isi:\nNama: ' + b.VendorName + '\nPenanggung jawab: ' + b.AuthorizeName + ' (' + b.AuthorizeID + ')\nSpesialisasi: ' + b.Specialist +
+          '\nKategori: ' + (kat[b.Catagory] || b.Catagory) + '\nAlamat: ' + b.Address + '\nKontak: ' + b.ContactNo + '\nEmail: ' + b.Email + '\nNPWP: ' + b.NPWP + '\nBank / rekening: ' + b.Bank + ' ' + b.RekeningNo],
+        ['Setelah terdaftar', 'Vendor baru masuk antrean dengan status Review. Anda berperan sebagai Reviewer (RV) sekaligus Approver (AV): setujui 2 kali sampai statusnya Approved.'],
+        ['1b · Periksa 3 vendor', soal.t1.sim.map(function (s) { return s.nama; }).join('\n')],
+        ['Yang dicek', 'Klik "▸ Detail" di tiap baris. NPWP harus 15 digit (00.000.000.0-000.000), data wajib lengkap (alamat, penanggung jawab, rekening), dan vendor tidak boleh dobel dengan vendor yang sudah terdaftar (lihat daftar vendor di menu Buat RFQ).'],
+        ['Keputusan', 'Vendor benar: setujui 2 kali (Review, lalu Approval). Vendor bermasalah: tolak dan tulis alasannya.']
+      ], catatan: 'Daftarkan 1 vendor saja. Keputusan approval tidak bisa dibatalkan.' },
+      { judul: 'Tugas 2 · Buat 1 RFQ (bobot 20)', baris: [
+        ['Item request', 'Centang SEMUA item request ' + t2.ref + ':\n' + t2.items.map(function (x) { return '• ' + x.desc + ' — ' + x.qty + ' ' + x.unit; }).join('\n')],
+        ['Jangan dimasukkan', 'Request ' + t2.refPengecoh + ' (' + t2.pengecoh.desc + ') — diproses di RFQ lain.'],
+        ['Vendor diundang', t2.vendor.map(function (v) { return '• ' + V3_VENDOR_NAMA[v]; }).join('\n')],
+        ['Delivery point', t2.tujuan],
+        ['Tanggal dibutuhkan', tglIndo_(t2.butuh) + ' (dipakai di Tugas 4)']
+      ], catatan: 'Buat 1 RFQ saja. RFQ berlebih mengurangi nilai.' },
+      { judul: 'Tugas 3 · Input penawaran 3 vendor (bobot 25)', baris: soal.t3.map(function (q) {
+        return [q.nama, q.harga.map(function (h, n) { var it = t2.items[n]; return '• ' + it.desc + ': ' + rupiah_(h.harga) + ' / ' + it.unit; }).join('\n') +
+          '\nTanggal kirim (semua item): ' + tglIndo_(q.kirim) + '\nMobilisasi: ' + rupiah_(q.mob) + '\nPPN: 11%\nTermin: ' + q.termin + (q.dp ? ' (DP ' + q.dp + '%)' : '')];
+      }), catatan: 'Menu Input Penawaran Vendor → pilih RFQ → "Isi Penawaran" per vendor. Biaya lain = 0.' },
+      { judul: 'Tugas 4 · Seleksi & approval pemenang (bobot 25)', baris: [
+        ['Aturan', 'Pilih 1 vendor untuk SEMUA item: total harga terendah (termasuk mobilisasi & PPN) di antara vendor yang bisa kirim paling lambat ' + tglIndo_(t2.butuh) + '.'],
+        ['Cara', 'Menu Seleksi Vendor RFQ → pilih RFQ → pilih vendor di setiap item → centang "Pilih" pada vendor itu → tulis alasan di Catatan → Usulkan Pemenang.'],
+        ['Approval', 'Anda juga berperan sebagai Direktur (ASV): buka menu Approval Seleksi Vendor dan Approve usulan Anda bila sudah benar.']
+      ], catatan: 'Usulan tidak bisa diubah setelah dikirim. Hitung dulu total tiap vendor di tabel perbandingan.' }
+    ]
+  };
+}
+
+function data3_(ss, rid) {
+  var all = loadAll_(), f = function (t) { return (all[t] || []).filter(function (x) { return String(x.Latihan_Untuk || '') === String(rid); }); };
+  return { vendor: f('vendor'), rfq: f('rfq'), det: f('rfqDetail'), rv: f('rfqVendor'), quote: f('rfqQuote'), term: f('rfqVendorTerm') };
+}
+function adaKunci_(teks, kunci) { var t = lower_(teks); return kunci.some(function (k) { return t.indexOf(k) >= 0; }); }
+function digit_(v) { return String(v || '').replace(/\D/g, ''); }
+
+// RFQ utama peserta = RFQ dengan item & vendor paling cocok dengan soal.
+function rfqUtama3_(soal, d, owner) {
+  var mine = d.rfq.filter(function (x) { return String(x.PembuatId) === String(owner); });
+  var best = null;
+  mine.forEach(function (r) {
+    var det = d.det.filter(function (x) { return String(x.RFQID) === String(r.RFQID); });
+    var rv = d.rv.filter(function (x) { return String(x.RFQID) === String(r.RFQID); });
+    var s = soal.t2.items.filter(function (it) { return det.some(function (x) { return String(x.RequestID) === String(it.reqId); }); }).length * 2 +
+            soal.t2.vendor.filter(function (v) { return rv.some(function (x) { return String(x.VendorID) === String(v); }); }).length +
+            d.quote.filter(function (q) { return det.some(function (x) { return String(x.RFQDetailID) === String(q.RFQDetailID); }); }).length * 0.1;
+    if (!best || s > best.s) best = { s: s, r: r, det: det, rv: rv };
+  });
+  return { utama: best, jumlah: mine.length };
+}
+
+function hitung3_(ss, p, soal) {
+  var rid = Number(p.result_id), owner = PESERTA_ID_BASE + rid, d = data3_(ss, rid);
+  // ---------- Tugas 1 ----------
+  var R1 = [], t1 = 0, b = soal.t1.baru, simIds = soal.t1.sim.map(function (s) { return String(s.id); });
+  var daftar = d.vendor.filter(function (x) { return String(x.PendaftarId) === String(owner) && simIds.indexOf(String(x.VendorID)) < 0; });
+  var vb = daftar.map(function (x) {
+    var s = (normTeks_(x.VendorName) === normTeks_(b.VendorName) ? 3 : 0) + (digit_(x.NPWP) === digit_(b.NPWP) ? 2 : 0) + (normTeks_(x.Email) === normTeks_(b.Email) ? 1 : 0);
+    return { x: x, s: s };
+  }).sort(function (a, c) { return c.s - a.s; })[0];
+  if (!vb) R1.push({ label: '1a · Vendor baru', poin: 0, maks: 50, ket: 'Belum didaftarkan' });
+  else {
+    var x = vb.x, cek = function (label, ok, maks, ket) { var pn = ok ? maks : 0; t1 += pn; R1.push({ label: label, poin: pn, maks: maks, ket: ok ? 'Sesuai' : ket }); };
+    cek('1a · Nama vendor', normTeks_(x.VendorName) === normTeks_(b.VendorName), 8, 'Diisi "' + (x.VendorName || '-') + '", seharusnya "' + b.VendorName + '"');
+    cek('1a · Kategori', String(x.Catagory || '') === b.Catagory, 8, 'Diisi ' + (x.Catagory || '-') + ', seharusnya ' + b.Catagory);
+    cek('1a · NPWP', digit_(x.NPWP) === digit_(b.NPWP), 8, 'Diisi ' + (x.NPWP || '-') + ', seharusnya ' + b.NPWP);
+    cek('1a · Email', normTeks_(x.Email) === normTeks_(b.Email), 5, 'Diisi ' + (x.Email || '-') + ', seharusnya ' + b.Email);
+    cek('1a · Kontak, alamat & penanggung jawab', digit_(x.ContactNo) === digit_(b.ContactNo) && normTeks_(x.Address) === normTeks_(b.Address) && normTeks_(x.AuthorizeName) === normTeks_(b.AuthorizeName), 6, 'Ada yang tidak sesuai soal');
+    cek('1a · Bank & rekening', normTeks_(x.Bank) === normTeks_(b.Bank) && digit_(x.RekeningNo) === digit_(b.RekeningNo), 5, 'Diisi ' + (x.Bank || '-') + ' ' + (x.RekeningNo || '-') + ', seharusnya ' + b.Bank + ' ' + b.RekeningNo);
+    var stOk = x.Status === 'Approved', stHalf = x.Status === 'Approval';
+    var pS = stOk ? 10 : (stHalf ? 5 : 0); t1 += pS;
+    R1.push({ label: '1a · Status vendor baru', poin: pS, maks: 10, ket: stOk ? 'Approved' : (stHalf ? 'Baru di-review, belum di-approve (AV)' : (x.Status === 'Rejected' ? 'Ditolak, padahal datanya benar' : 'Masih Review')) });
+    if (daftar.length > 1) { var pen = Math.min(10, (daftar.length - 1) * 5); t1 = Math.max(0, t1 - pen); R1.push({ label: '1a · Vendor berlebih', poin: -pen, maks: 0, ket: daftar.length + ' vendor didaftarkan (soal minta 1)' }); }
+  }
+  var tiap = 50 / soal.t1.sim.length;
+  soal.t1.sim.forEach(function (s) {
+    var x = d.vendor.filter(function (y) { return String(y.VendorID) === String(s.id); })[0] || {}, st = String(x.Status || 'Review'), pn = 0, ket;
+    if (s.benar) {
+      if (st === 'Approved') { pn = tiap; ket = 'Benar: disetujui sampai Approved'; }
+      else if (st === 'Approval') { pn = tiap / 2; ket = 'Baru di-review, belum di-approve (AV)'; }
+      else if (st === 'Rejected') ket = 'Data vendor ini benar, tapi ditolak';
+      else ket = 'Belum diproses';
+    } else {
+      var al = lower_(x.RejectReason);
+      if (st === 'Rejected') { pn = al.length < 10 ? tiap * 0.6 : (adaKunci_(al, s.kunci) ? tiap : tiap * 0.8);
+        ket = 'Ditolak' + (al.length < 10 ? ' (alasan terlalu singkat)' : (adaKunci_(al, s.kunci) ? ' dengan alasan tepat' : ' (alasan kurang tepat: ' + s.salah + ')')); }
+      else if (st === 'Approved' || st === 'Approval') ket = 'Jebakan lolos: ' + s.salah;
+      else ket = 'Belum diproses (seharusnya ditolak: ' + s.salah + ')';
+    }
+    t1 += pn;
+    R1.push({ label: '1b · ' + s.nama, poin: Math.round(pn), maks: Math.round(tiap), ket: ket });
+  });
+  // ---------- Tugas 2 ----------
+  var R2 = [], t2n = 0, t2 = soal.t2, u = rfqUtama3_(soal, d, owner), U = u.utama;
+  if (!U) R2.push({ label: 'RFQ', poin: 0, maks: 100, ket: 'Belum ada RFQ yang dibuat' });
+  else {
+    var pI = 0, kI = [];
+    t2.items.forEach(function (it) {
+      if (U.det.some(function (x) { return String(x.RequestID) === String(it.reqId); })) pI += 40 / t2.items.length; else kI.push('tidak ada: ' + it.desc);
+    });
+    var extraI = U.det.filter(function (x) { return !t2.items.some(function (it) { return String(it.reqId) === String(x.RequestID); }); }).length;
+    if (extraI) { pI = Math.max(0, pI - 15 * extraI); kI.push(extraI + ' item di luar soal (mis. request ' + t2.refPengecoh + ')'); }
+    t2n += pI; R2.push({ label: 'Item request', poin: Math.round(pI), maks: 40, ket: kI.join('; ') || 'Semua item ' + t2.ref + ' benar' });
+    var pV = 0, kV = [];
+    t2.vendor.forEach(function (v) { if (U.rv.some(function (x) { return String(x.VendorID) === String(v); })) pV += 40 / t2.vendor.length; else kV.push('belum diundang: ' + V3_VENDOR_NAMA[v]); });
+    var extraV = U.rv.filter(function (x) { return t2.vendor.map(String).indexOf(String(x.VendorID)) < 0; }).length;
+    if (extraV) { pV = Math.max(0, pV - 10 * extraV); kV.push(extraV + ' vendor di luar soal'); }
+    t2n += pV; R2.push({ label: 'Vendor diundang', poin: Math.round(pV), maks: 40, ket: kV.join('; ') || 'Ketiga vendor benar' });
+    var dpOk = adaKunci_(U.r.DeliveryPoint, t2.kunci);
+    t2n += dpOk ? 20 : 0; R2.push({ label: 'Delivery point', poin: dpOk ? 20 : 0, maks: 20, ket: dpOk ? 'Sesuai' : 'Diisi "' + (U.r.DeliveryPoint || '-') + '", seharusnya "' + t2.tujuan + '"' });
+    if (u.jumlah > 1) { var pen2 = Math.min(20, (u.jumlah - 1) * 10); t2n = Math.max(0, t2n - pen2); R2.push({ label: 'RFQ berlebih', poin: -pen2, maks: 0, ket: u.jumlah + ' RFQ dibuat (soal minta 1)' }); }
+  }
+  // ---------- Tugas 3 ----------
+  var R3 = [], t3n = 0, per = 100 / soal.t3.length;
+  soal.t3.forEach(function (q) {
+    var rv = U ? U.rv.filter(function (x) { return String(x.VendorID) === String(q.vendorId); })[0] : null;
+    if (!rv) { R3.push({ label: q.nama, poin: 0, maks: Math.round(per), ket: U ? 'Vendor tidak diundang di RFQ' : 'Belum ada RFQ' }); return; }
+    if (rv.ConfirmationStatus !== 'Submitted' && rv.ConfirmationStatus !== 'Confirmed') { R3.push({ label: q.nama, poin: 0, maks: Math.round(per), ket: 'Penawaran belum diinput' }); return; }
+    var pn = 0, salah = [], hOk = 0, tOk = 0;
+    q.harga.forEach(function (h, n) {
+      var det = U.det.filter(function (x) { return String(x.RequestID) === String(h.reqId); })[0];
+      var qq = det ? d.quote.filter(function (y) { return String(y.RFQDetailID) === String(det.RFQDetailID) && String(y.VendorID) === String(q.vendorId); })[0] : null;
+      if (qq && Number(qq.UnitPrice) === Number(h.harga)) hOk++; else salah.push(t2.items[n].desc + ': harga ' + (qq ? rupiah_(qq.UnitPrice) : '-') + ', seharusnya ' + rupiah_(h.harga));
+      if (qq && String(qq.VendorDeliveryDate || '').slice(0, 10) === q.kirim) tOk++;
+    });
+    pn += 15 * hOk / q.harga.length + 6 * tOk / q.harga.length;
+    if (tOk < q.harga.length) salah.push('tanggal kirim seharusnya ' + q.kirim);
+    var tm = d.term.filter(function (y) { return String(y.RFQVendorID) === String(rv.RFQVendorID); })[0] || {};
+    if (Number(tm.MobilisasiCost) === q.mob) pn += 4; else salah.push('mobilisasi ' + rupiah_(tm.MobilisasiCost) + ', seharusnya ' + rupiah_(q.mob));
+    var sub = 0;
+    U.det.forEach(function (x) { var qq = d.quote.filter(function (y) { return String(y.RFQDetailID) === String(x.RFQDetailID) && String(y.VendorID) === String(q.vendorId); })[0]; if (qq) sub += Number(qq.UnitPrice) * Number(qq.Qty); });
+    var ppnOk = Number(tm.PPNAmount) > 0 && Number(tm.PPNAmount) === Math.round((sub + Number(tm.MobilisasiCost || 0) + Number(tm.OtherServiceCost || 0)) * 0.11);
+    if (ppnOk) pn += 4; else salah.push('PPN seharusnya 11%');
+    var trOk = String(tm.PaymentTermType || '') === q.termin && (!q.dp || Number(tm.DPPercentage) === q.dp);
+    if (trOk) pn += 4.33; else salah.push('termin ' + (tm.PaymentTermType || '-') + (tm.DPPercentage ? ' DP ' + tm.DPPercentage + '%' : '') + ', seharusnya ' + q.termin + (q.dp ? ' DP ' + q.dp + '%' : ''));
+    var pv = pn * per / 33.33; t3n += pv;
+    R3.push({ label: q.nama, poin: Math.round(pv), maks: Math.round(per), ket: salah.length ? salah.join('; ') : 'Semua sesuai lembar penawaran' });
+  });
+  // ---------- Tugas 4 ----------
+  var R4 = [], t4n = 0;
+  if (!U) R4.push({ label: 'Seleksi', poin: 0, maks: 100, ket: 'Belum ada RFQ' });
+  else {
+    var W = U.rv.filter(function (x) { return String(x.VendorID) === String(soal.t4.menang); })[0] || {};
+    var usul = U.rv.filter(function (x) { return x.Status === 'Diusulkan' || x.Status === 'Approved' || x.ManagementApproval === 'Approved' || x.Status === 'Ditolak Management'; });
+    var namaW = V3_VENDOR_NAMA[soal.t4.menang], namaT = V3_VENDOR_NAMA[soal.t4.trap];
+    var wUsul = usul.some(function (x) { return String(x.VendorID) === String(soal.t4.menang); }), lainUsul = usul.filter(function (x) { return String(x.VendorID) !== String(soal.t4.menang); });
+    if (!usul.length) R4.push({ label: 'Usulan pemenang', poin: 0, maks: 40, ket: 'Belum diusulkan' });
+    else if (wUsul && !lainUsul.length) { t4n += 40; R4.push({ label: 'Usulan pemenang', poin: 40, maks: 40, ket: 'Benar: ' + namaW }); }
+    else R4.push({ label: 'Usulan pemenang', poin: 0, maks: 40, ket: lainUsul.some(function (x) { return String(x.VendorID) === String(soal.t4.trap); }) ?
+      'Jebakan: ' + namaT + ' paling murah tapi kirim setelah tanggal dibutuhkan. Seharusnya ' + namaW : 'Seharusnya ' + namaW + ' (termurah yang tepat waktu)' });
+    var detW = U.det.map(function (x) { return d.quote.filter(function (y) { return String(y.RFQDetailID) === String(x.RFQDetailID) && String(y.VendorID) === String(soal.t4.menang); })[0]; });
+    var semuaW = detW.length > 0 && detW.every(function (qq) { return qq && qq.IsSelected === 'Yes'; });
+    t4n += semuaW ? 20 : 0; R4.push({ label: 'Semua item ke 1 vendor', poin: semuaW ? 20 : 0, maks: 20, ket: semuaW ? 'Semua item dipilihkan ke ' + namaW : 'Belum semua item dipilihkan ke ' + namaW });
+    var nt = wUsul ? (W.Notes || '') : '', alas = adaKunci_(nt, ['kirim', 'tanggal', 'terlambat', 'telat', 'waktu', 'jadwal', 'murah', 'harga', 'total']);
+    var pA = !wUsul ? 0 : (alas ? 15 : (lower_(nt).length >= 10 ? 8 : 0)); t4n += pA;
+    R4.push({ label: 'Alasan di catatan', poin: pA, maks: 15, ket: !wUsul ? '-' : (alas ? 'Sesuai' : (pA ? 'Kurang jelas (sebut harga & tanggal kirim)' : 'Catatan kosong / terlalu singkat')) });
+    var apr = W.ManagementApproval === 'Approved' && wUsul && !lainUsul.length;
+    var tolakSalah = !wUsul && lainUsul.length && lainUsul.every(function (x) { return x.ManagementApproval === 'Rejected'; });
+    var pP = apr ? 25 : (tolakSalah ? 10 : 0); t4n += pP;
+    R4.push({ label: 'Approval seleksi (ASV)', poin: pP, maks: 25, ket: apr ? 'Disetujui' : (tolakSalah ? 'Usulan keliru ditolak di tahap approval' : (wUsul ? 'Belum di-approve di menu Approval Seleksi Vendor' : '-')) });
+  }
+  var n1 = Math.round(t1), n2 = Math.round(t2n), n3 = Math.round(t3n), n4 = Math.round(t4n);
+  var mulai = daftar.length > 0 || u.jumlah > 0 || soal.t1.sim.some(function (s) { var x = d.vendor.filter(function (y) { return String(y.VendorID) === String(s.id); })[0]; return x && x.Status !== 'Review'; });
+  return { nilai: Math.round(n1 * 0.30 + n2 * 0.20 + n3 * 0.25 + n4 * 0.25), tugas1: n1, tugas2: n2, mulai_aksi: mulai,
+    detail: { tugas1: { judul: 'Tugas 1 · Vendor (bobot 30)', nilai: n1, rincian: R1 },
+              tugas2: { judul: 'Tugas 2 · Buat RFQ (bobot 20)', nilai: n2, ref: U ? U.r.NoRFQ : '', rincian: R2 },
+              tugas3: { judul: 'Tugas 3 · Input penawaran (bobot 25)', nilai: n3, rincian: R3 },
+              tugas4: { judul: 'Tugas 4 · Seleksi & approval (bobot 25)', nilai: n4, rincian: R4 } } };
+}
+
+function progres3_(ss, p, soal) {
+  var rid = Number(p.result_id), owner = PESERTA_ID_BASE + rid, d = data3_(ss, rid), sisa = [];
+  var simIds = soal.t1.sim.map(function (s) { return String(s.id); });
+  var daftar = d.vendor.filter(function (x) { return String(x.PendaftarId) === String(owner) && simIds.indexOf(String(x.VendorID)) < 0; });
+  if (!daftar.length) sisa.push('Tugas 1a: vendor baru belum didaftarkan.');
+  else if (!daftar.some(function (x) { return x.Status === 'Approved' || x.Status === 'Rejected'; })) sisa.push('Tugas 1a: vendor baru belum di-approve sampai Approved.');
+  var blm = soal.t1.sim.filter(function (s) { var x = d.vendor.filter(function (y) { return String(y.VendorID) === String(s.id); })[0] || {}; return x.Status === 'Review' || x.Status === 'Approval' || !x.Status; });
+  if (blm.length) sisa.push('Tugas 1b: ' + blm.length + ' vendor belum selesai diproses (' + blm.map(function (s) { return s.nama; }).join(', ') + ').');
+  var u = rfqUtama3_(soal, d, owner), U = u.utama;
+  if (!U) { sisa.push('Tugas 2: RFQ belum dibuat.'); sisa.push('Tugas 3 & 4: menunggu RFQ.'); return { sisa: sisa }; }
+  var blmQ = U.rv.filter(function (x) { return x.ConfirmationStatus !== 'Submitted' && x.ConfirmationStatus !== 'Confirmed'; });
+  if (blmQ.length) sisa.push('Tugas 3: ' + blmQ.length + ' vendor belum diinput penawarannya (' + U.r.NoRFQ + ').');
+  var usul = U.rv.filter(function (x) { return x.Status === 'Diusulkan' || x.Status === 'Approved' || x.ManagementApproval; });
+  if (!usul.length) sisa.push('Tugas 4: pemenang belum diusulkan.');
+  else if (usul.some(function (x) { return x.Status === 'Diusulkan' && !x.ManagementApproval; })) sisa.push('Tugas 4: usulan pemenang belum di-approve di menu Approval Seleksi Vendor.');
   return { sisa: sisa };
 }
 

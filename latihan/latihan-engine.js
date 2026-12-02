@@ -82,6 +82,32 @@ window.LATIHAN = (function () {
     } finally { updateBanner(); }
   }
 
+  // Simpan beberapa tabel sekaligus dalam 1 panggilan ke Sheet (aksi upsertMany). list: [[tabel, baris[]], ...]
+  async function persistMany(list, logAksi) {
+    list.forEach(([table, rows]) => {
+      const key = SYNC[table], arr = T[table] = T[table] || [];
+      rows.forEach((row) => {
+        const i = key ? arr.findIndex((r) => String(r[key]) === String(row[key])) : -1;
+        if (i >= 0) arr[i] = Object.assign({}, arr[i], row); else arr.push(row);
+      });
+    });
+    if (!url()) return;
+    const items = list.filter(([t, rows]) => SYNC[t] && rows.length).map(([table, rows]) => ({ table, key: SYNC[table],
+      rows: rows.map((row) => T[table].find((r) => String(r[SYNC[table]]) === String(row[SYNC[table]]))) }));
+    if (!items.length) return;
+    try {
+      const res = await window.__latihanFetch(url(), { method: 'POST',
+        body: JSON.stringify({ action: 'upsertMany', items, akun: (currentUserName() || '-'), aksi: logAksi || 'simpan data' }) });
+      const j = await res.json();
+      if (!j || j.ok !== true) throw new Error((j && j.message) || 'Gagal simpan ke Sheet');
+      sheetOk = true; sheetMsg = '';
+    } catch (e) {
+      sheetOk = false; sheetMsg = e.message;
+      console.warn('[LATIHAN] Gagal simpan ke Sheet:', e);
+      throw new Error('Data latihan gagal disimpan ke Google Sheet (' + e.message + '). Coba lagi.');
+    } finally { updateBanner(); }
+  }
+
   function currentUserName() {
     try { return (JSON.parse(sessionStorage.getItem('bima_user') || 'null') || {}).nama; } catch (e) { return ''; }
   }
@@ -168,7 +194,7 @@ window.LATIHAN = (function () {
     el.querySelector('.lb-status').innerHTML = status;
   }
 
-  return { T, RPC, SYNC, client, reload, persist, snapshotSeed, updateBanner, clone };
+  return { T, RPC, SYNC, client, reload, persist, persistMany, snapshotSeed, updateBanner, clone };
 })();
 
 // fetch asli disimpan; fetch ke layanan Google lain (Drive, email RFQ) diblok di mode latihan.
