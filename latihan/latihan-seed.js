@@ -14,8 +14,36 @@
   const AKUN = [{ id: 7399, nama: 'Trainer Latihan', kualifikasi: 'Trainer', dept: 'Project Control', pic: 'REQ', author: 'RR, AR', type: '015' }];
   const PESERTA_BASE = 80000000;
   let PESERTA = [];
-  const pesertaAkun = () => PESERTA.map((x) => ({ id: PESERTA_BASE + Number(x.result_id), resultId: Number(x.result_id), nama: String(x.nama || ''),
-    kualifikasi: 'Peserta Training', dept: '', pic: 'REQ', author: 'RR, AR', type: '015', peserta: true }));
+  // Hak menu peserta HANYA dari modul sesinya (PIC/Author asli diabaikan).
+  const PERAN_MODUL = {
+    11: { pic: 'MR', author: '' },
+    12: { pic: 'REQ', author: 'RR, AR' },
+    13: { pic: 'IV, RFQ, SVR', author: 'RV, AV, ASV' },
+    14: { pic: 'PO', author: 'APO' },
+    15: { pic: 'TV', author: '' },
+  };
+  L.MODUL_SIAP = [12];
+  // Panggil RPC latihan_* di database (login, status & post-test). Hanya fungsi latihan_* yang diizinkan.
+  L.db = async function (fn, params) {
+    if (!/^latihan_[a-z_]+$/.test(fn)) throw new Error('RPC tidak diizinkan di mode latihan');
+    const cfg = window.LATIHAN_DB || {};
+    if (!cfg.url || !cfg.key) throw new Error('Koneksi database latihan belum diatur (latihan-config.js).');
+    let res;
+    try {
+      res = await window.__latihanFetch(cfg.url + '/rest/v1/rpc/' + fn, { method: 'POST',
+        headers: { 'Content-Type': 'application/json', apikey: cfg.key, Authorization: 'Bearer ' + cfg.key }, body: JSON.stringify(params || {}) });
+    } catch (e) { throw new Error('Tidak bisa terhubung ke server. Cek internet lalu coba lagi.'); }
+    const j = await res.json().catch(() => null);
+    if (!res.ok) throw new Error((j && (j.message || j.hint)) || ('Server menolak (' + res.status + ')'));
+    return j;
+  };   // modul yang latihan + penilaiannya sudah tersedia
+  const labelModul = (no) => 'Modul SMMS ' + (Number(no) - 10);
+  const pesertaAkun = () => PESERTA.map((x) => {
+    const no = Number(x.module_no) || 12, peran = PERAN_MODUL[no] || { pic: '', author: '' };
+    return { id: PESERTA_BASE + Number(x.result_id), resultId: Number(x.result_id), nama: String(x.nama || ''), moduleNo: no,
+      label: String(x.nama || '') + ' · ' + labelModul(no), kualifikasi: 'Peserta Training ' + labelModul(no), dept: '',
+      pic: peran.pic, author: peran.author, type: '015', peserta: true };
+  });
   const semuaAkun = () => AKUN.concat(pesertaAkun());
   const akunRows = () => semuaAkun().map((a) => ({ Id: a.id, NamaPersonnel: a.nama, Kualifikasi: a.kualifikasi, Departemen: a.dept,
     Type: a.type, IsActive: true, QrCodeId: 'LAT' + a.id }));
@@ -98,23 +126,27 @@
   RPC.search_active_karyawan = async (p) => {
     await L.reload(false);
     const q = String(p.p_query || '').toLowerCase().trim();
-    return semuaAkun().filter((a) => a.nama.toLowerCase().includes(q)).slice(0, 12).map((a) => ({ id: a.id, nama: a.nama }));
+    return semuaAkun().filter((a) => a.nama.toLowerCase().includes(q)).slice(0, 12).map((a) => ({ id: a.id, nama: a.label || a.nama }));
   };
   RPC.fusion_login = async (p) => {
     await L.reload(false);
     const a = akunById(p.p_id);
     if (!a) return { error: 'Nama tidak terdaftar sebagai peserta latihan. Minta trainer mengirim ulang daftar peserta dari SmartFin.' };
     if (a.peserta) {
-      const url = String(window.LATIHAN_SHEET_URL || '').trim();
-      if (!url) return { error: 'Google Sheet latihan belum diatur (latihan-config.js).' };
-      let j = null;
+      // Password asli (paswordTbl) dicek oleh database lewat RPC latihan_login (read-only, batas 5x salah).
+      const lg = await L.db('latihan_login', { p_result_id: a.resultId, p_password: String(p.p_password || '') });
+      if (!lg || lg.error || !lg.token) return { error: (lg && lg.error) || 'Login gagal.' };
       try {
-        const res = await window.__latihanFetch(url, { method: 'POST',
-          body: JSON.stringify({ action: 'login', result_id: a.resultId, kode: String(p.p_password || '').trim() }) });
-        j = await res.json();
-      } catch (e) { return { error: 'Tidak bisa menghubungi Google Sheet latihan. Cek internet lalu coba lagi.' }; }
-      if (!j || j.ok !== true) return { error: (j && j.message) || 'Kode latihan salah.' };
-      try { sessionStorage.setItem('latihan_kode', String(p.p_password || '').trim().toUpperCase()); } catch (e) {}
+        sessionStorage.setItem('latihan_token', lg.token);
+        sessionStorage.setItem('latihan_kode', String(lg.kode || '').toUpperCase());
+      } catch (e) {}
+      // Siapkan soal & paket review di Google Sheet (sekali per peserta per putaran).
+      const url = String(window.LATIHAN_SHEET_URL || '').trim();
+      if (url && L.MODUL_SIAP.includes(a.moduleNo)) {
+        try {
+          await window.__latihanFetch(url, { method: 'POST', body: JSON.stringify({ action: 'login', result_id: a.resultId, kode: lg.kode }) });
+        } catch (e) { /* soal dibuat ulang saat membuka Tugas & Nilai */ }
+      }
     } else if (String(p.p_password) !== String(window.LATIHAN_PASSWORD)) {
       return { error: 'Password Trainer Latihan salah.' };
     }
@@ -126,7 +158,12 @@
     if (!a) return { status: 'SESSION_EXPIRED', message: 'Sesi latihan habis, silakan login lagi.' };
     return { status: 'OK', expiresAt: new Date(Date.now() + 8 * 3600e3).toISOString(), user: userOf(a) };
   };
-  RPC.fusion_logout = { status: 'OK' };
+  RPC.fusion_logout = async () => {
+    const t = sessionStorage.getItem('latihan_token');
+    if (t) { try { await L.db('latihan_logout', { p_token: t }); } catch (e) {} }
+    ['latihan_token', 'latihan_kode'].forEach((k) => sessionStorage.removeItem(k));
+    return { status: 'OK' };
+  };
   RPC.fin_sso_ticket = { status: 'LATIHAN', message: 'Training & Sertifikat tidak tersedia di Mode Latihan.' };
 
   // ---------- Request (meniru public.request_buat) ----------

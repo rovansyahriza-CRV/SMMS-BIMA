@@ -204,6 +204,10 @@ function doPost(e) {
       var ssP = SpreadsheetApp.getActive(), p;
       try { p = cariPeserta_(ssP, body, true); }
       catch (eP) { return json_({ ok: false, message: eP.message === 'Kode latihan salah.' ? 'Kode latihan salah. Lihat kode di menu Training SmartFin Anda.' : eP.message }); }
+      if (!modulSiap_(p)) {   // modul yang latihannya belum dibuat: tanpa soal & nilai
+        if (body.action === 'selesai') return json_({ ok: false, message: 'Latihan modul ini belum tersedia.' });
+        return json_({ ok: true, nama: p.nama, soal: null, status: 'TIDAK_ADA', progres: null, rapor: null });
+      }
       var lkP = LockService.getScriptLock(); lkP.waitLock(25000);
       try {
         var soal = ensureSoal_(ssP, p);   // soal + 4 request review dibuat saat pertama kali
@@ -223,7 +227,7 @@ function doPost(e) {
       var ssN = SpreadsheetApp.getActive(), sid = String(body.session_id || '').trim(), lkN = LockService.getScriptLock(); lkN.waitLock(25000);
       try {
         var dataN = tablesById_(ssN);
-        var list = pesertaRows_(ssN).filter(function (x) { return x.session_id === sid; }).map(function (x) {
+        var list = pesertaRows_(ssN).filter(function (x) { return x.session_id === sid && modulSiap_(x); }).map(function (x) {
           var h = nilaiPeserta_(ssN, x, dataN, true);
           return { result_id: h.result_id, nama: h.nama, nilai: h.nilai, tugas1: h.tugas1, tugas2: h.tugas2, status: h.status,
                    mulai: h.mulai || '', selesai: h.selesai || '', detail: h.detail };
@@ -662,6 +666,10 @@ function progres_(ss, p, soal) {
   }) };
 }
 
+// Modul yang soal & penilaian otomatisnya sudah tersedia (module_no SmartFin): 12 = Modul SMMS 2.
+var MODUL_SIAP = ['12'];
+function modulSiap_(p) { return MODUL_SIAP.indexOf(String(p.module_no || '12')) >= 0; }
+
 function cariPeserta_(ss, body, butuhKode) {
   var rid = String(body.result_id || '').trim(), kode = String(body.kode || '').trim().toUpperCase();
   var p = pesertaRows_(ss).filter(function (x) { return x.result_id === rid; })[0];
@@ -673,7 +681,7 @@ function cariPeserta_(ss, body, butuhKode) {
 // Menu trainer: hitung & tulis nilai semua peserta ke tab "nilai".
 function hitungSemua() {
   var ss = SpreadsheetApp.getActive(), data = tablesById_(ss), n = 0;
-  pesertaRows_(ss).forEach(function (p) { nilaiPeserta_(ss, p, data, true); n++; });
+  pesertaRows_(ss).filter(modulSiap_).forEach(function (p) { nilaiPeserta_(ss, p, data, true); n++; });
   SpreadsheetApp.getUi().alert('Nilai ' + n + ' peserta dihitung. Lihat tab "nilai".');
 }
 

@@ -15,10 +15,10 @@
   <link rel="stylesheet" href="../style.css?v=2026-11-28.1">
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 
-  <script src="latihan-config.js?v=6"></script>
-  <script src="latihan-engine.js?v=6"></script>
-  <script src="latihan-ref.js?v=6"></script>
-  <script src="latihan-seed.js?v=6"></script>
+  <script src="latihan-config.js?v=7"></script>
+  <script src="latihan-engine.js?v=7"></script>
+  <script src="latihan-ref.js?v=7"></script>
+  <script src="latihan-seed.js?v=7"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
   <script src="../po-pdf-functions.js?v=2026-10-02.5"></script>
@@ -36,7 +36,7 @@ a.sidebar-nav-btn[href*="monitoring.html"],#lnkTraining{display:none!important}
 </head>
 
 <body class="layout-sidebar">
-<div id="latihanBanner"><b>MODE LATIHAN</b><span>Transaksi fiktif · tidak tersambung ke SMMS asli · login: nama + kode latihan dari SmartFin</span><span class="lb-status"></span><button type="button" onclick="LATIHAN.reload(true).then(()=>{if(typeof loadCurrentCategory==='function')loadCurrentCategory();if(typeof loadApprovalList==='function')loadApprovalList();if(typeof loadRequestTableData==='function')loadRequestTableData();})">↻ Muat ulang data</button></div>
+<div id="latihanBanner"><b>MODE LATIHAN</b><span>Transaksi fiktif · tidak tersambung ke SMMS asli · login: nama + password SMMS</span><span class="lb-status"></span><button type="button" onclick="LATIHAN.reload(true).then(()=>{if(typeof loadCurrentCategory==='function')loadCurrentCategory();if(typeof loadApprovalList==='function')loadApprovalList();if(typeof loadRequestTableData==='function')loadRequestTableData();})">↻ Muat ulang data</button></div>
 
 
   <div id="toastContainer"></div>
@@ -839,7 +839,7 @@ a.sidebar-nav-btn[href*="monitoring.html"],#lnkTraining{display:none!important}
         <div class="modal-logo"><img src="../logo-bima.png" alt="Logo BIMA"></div>
         <h3>Login SMMS BIMA</h3>
         <p>Pilih nama karyawan dan masukkan password</p>
-        <p style="margin-top:8px;padding:8px 12px;border-radius:10px;background:#FFF1EA;color:#9A3412;font-size:13px;line-height:1.5"><b>Mode Latihan</b> — ketik <b>nama Anda</b> (peserta sesi training di SmartFin).<br>Password = <b>kode latihan</b> di menu Training SmartFin Anda.</p>
+        <p style="margin-top:8px;padding:8px 12px;border-radius:10px;background:#FFF1EA;color:#9A3412;font-size:13px;line-height:1.5"><b>Mode Latihan</b> — ketik <b>nama Anda</b> lalu pilih modul sesi training Anda.<br>Password = <b>password SMMS / Fusion4</b> Anda.</p>
       </div>
       <form id="formLogin">
         <div class="input-group" style="position: relative;">
@@ -878,7 +878,7 @@ a.sidebar-nav-btn[href*="monitoring.html"],#lnkTraining{display:none!important}
 })();</script>
 <script src="../app.js?v=2026-10-02.5"></script>
 
-<script src="latihan-tugas.js?v=6"></script>
+<script src="latihan-tugas.js?v=7"></script>
 <script>LATIHAN.updateBanner(); LATIHAN.reload(true);</script>
 </body>
 </html>
