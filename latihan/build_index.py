@@ -9,12 +9,13 @@ def fix(m):
     return f'{attr}={q}../{val}{q}'
 s = re.sub(r'\b(src|href)=(["\'])([^"\']+)\2', fix, s)
 # 2. supabase-js asli -> mesin latihan (yang kedua dihapus), heartbeat dihapus
-V = '10'  # naikkan kalau file latihan-*.js berubah (supaya browser tidak pakai cache lama)
+V = '11'  # naikkan kalau file latihan-*.js berubah (supaya browser tidak pakai cache lama)
 engine = (f'<script src="latihan-config.js?v={V}"></script>' + nl +
           f'  <script src="latihan-engine.js?v={V}"></script>' + nl +
           f'  <script src="latihan-ref.js?v={V}"></script>' + nl +
           f'  <script src="latihan-seed.js?v={V}"></script>' + nl +
-          f'  <script src="latihan-rfq.js?v={V}"></script>')
+          f'  <script src="latihan-rfq.js?v={V}"></script>' + nl +
+          f'  <script src="latihan-s5.js?v={V}"></script>')
 cdn = '<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>'
 assert s.count(cdn) >= 1
 s = s.replace(cdn, engine, 1).replace(cdn, '')
