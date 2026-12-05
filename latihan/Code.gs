@@ -41,7 +41,12 @@ var TABLES = {
   delivery: { key: 'DeliveryID', show: ['POID', 'PODetailID', 'QtyDelivered', 'DestinationSite', 'SuratJalanNo', 'PengirimBy', 'Latihan_Untuk'] },
   siteReceiving: { key: 'ReceivingID', show: ['DeliveryID', 'QtyReceived', 'NoTransaksi', 'LokasiNama', 'Notes', 'Latihan_Untuk'] },
   endUserReceiving: { key: 'ConfirmationID', show: ['ReceivingID', 'QtyConfirmed', 'ConfirmedBy', 'woID', 'NoTransaksi', 'Latihan_Untuk'] },
-  materialReturn: { key: 'ReturnID', show: ['ConfirmationID', 'QtyReturned', 'ReceivedBy', 'Notes', 'Latihan_Untuk'] }
+  materialReturn: { key: 'ReturnID', show: ['ConfirmationID', 'QtyReturned', 'ReceivedBy', 'Notes', 'Latihan_Untuk'] },
+  // SmartFin (aplikasi latihan fin.fusion4app.com/latihan)
+  fin_cash_fund: { key: 'fund_id', show: ['fund_name', 'custodian_id', 'ceiling', 'max_per_note', 'opening_balance', 'Latihan_Untuk'] },
+  fin_cash_request: { key: 'request_id', show: ['kind', 'employee_id', 'amount', 'description', 'status', 'requested_by', 'approved_by', 'payment_ref', 'reject_reason', 'Latihan_Untuk'] },
+  fin_cash_expense: { key: 'expense_id', show: ['source', 'expense_date', 'account_code', 'description', 'amount', 'ppn_amount', 'status', 'submitted_by', 'reject_reason', 'Latihan_Untuk'] },
+  fin_document: { key: 'doc_id', show: ['doc_type', 'expense_id', 'request_id', 'ref_no', 'file_name', 'uploaded_by', 'Latihan_Untuk'] }
 };
 // Tab referensi: nama tab -> kunci di REF_DATA + kolom.
 var REF_TABS = {
@@ -203,7 +208,8 @@ function doGet(e) {
   var action = (e && e.parameter && e.parameter.action) || 'load';
   try {
     if (action === 'ping') return json_({ ok: true });
-    if (action === 'load') return json_({ ok: true, tables: loadAll_(), ref: loadRef_(),
+    var fin = e && e.parameter && e.parameter.app === 'fin';   // SmartFin: hanya tab fin_*; SMMS: tanpa tab fin_*
+    if (action === 'load') return json_({ ok: true, tables: loadAll_(function (t) { return (t.indexOf('fin_') === 0) === fin; }), ref: fin ? {} : loadRef_(),
       peserta: pesertaRows_(SpreadsheetApp.getActive()).map(function (x) {   // tanpa kode
         return { result_id: x.result_id, nama: x.nama, session_id: x.session_id, module_no: x.module_no };
       }) });
@@ -297,9 +303,9 @@ function sheetFor_(ss, table) {
   return sh;
 }
 
-function loadAll_() {
+function loadAll_(saring) {
   var ss = SpreadsheetApp.getActive(), out = {};
-  Object.keys(TABLES).forEach(function (t) {
+  Object.keys(TABLES).filter(function (t) { return !saring || saring(t); }).forEach(function (t) {
     var sh = ss.getSheetByName(t), rows = [];
     if (sh && sh.getLastRow() > 1) {
       sh.getRange(2, 2, sh.getLastRow() - 1, 1).getValues().forEach(function (r) {
@@ -445,6 +451,10 @@ function ensureSoal_(ss, p) {
   var hit = t.rows.filter(function (x) { return String(x.result_id) === String(p.result_id); })[0];
   if (hit) {
     var s0 = JSON.parse(hit.soal_json || '{}');
+    if (s0.modul === 1) {   // SmartFin Modul 1: pasang ulang kas & antrean simulasi bila terhapus
+      if (!paketAdaF1_(ss, s0)) pasangSimulasiF1_(ss, p, s0);
+      return s0;
+    }
     if (s0.modul === 15) {   // Modul SMMS 5: pasang ulang data simulasi bila terhapus
       if (!paketAda5_(ss, s0)) { pasangSimulasi5_(ss, p, s0); putRow_(t, SOAL_COLS, { result_id: p.result_id, nama: p.nama, dibuat: hit.dibuat, soal_json: JSON.stringify(s0) }); }
       return s0;
@@ -464,6 +474,11 @@ function ensureSoal_(ss, p) {
     // paket terhapus (misal setelah Reset data latihan) -> buat ulang paketnya saja
     if (!paketAda_(ss, s0)) { s0.t2 = buatPaket_(ss, p, refData_(), new Date()); putRow_(t, SOAL_COLS, { result_id: p.result_id, nama: p.nama, dibuat: hit.dibuat, soal_json: JSON.stringify(s0) }); }
     return s0;
+  }
+  if (String(p.module_no) === '1') {
+    var f1 = buatSoalF1_(ss, p, new Date());
+    putRow_(t, SOAL_COLS, { result_id: p.result_id, nama: p.nama, dibuat: Utilities.formatDate(new Date(), 'Asia/Makassar', 'yyyy-MM-dd HH:mm:ss'), soal_json: JSON.stringify(f1) });
+    return f1;
   }
   if (String(p.module_no) === '15') {
     var s5 = buatSoal5_(ss, p, refData_(), new Date());
@@ -650,8 +665,8 @@ function nilaiT2_(soal, appr) {
 }
 function hitung_(ss, p, data) {
   var soal = ensureSoal_(ss, p), rid = Number(p.result_id);
-  if (soal.modul === 11 || soal.modul === 13 || soal.modul === 14 || soal.modul === 15) {
-    var m = soal.modul === 15 ? hitung5_(ss, p, soal) : soal.modul === 14 ? hitung4_(ss, p, soal) : (soal.modul === 13 ? hitung3_(ss, p, soal) : hitungMR_(ss, p, soal));
+  if (soal.modul === 1 || soal.modul === 11 || soal.modul === 13 || soal.modul === 14 || soal.modul === 15) {
+    var m = soal.modul === 1 ? hitungF1_(ss, p, soal) : soal.modul === 15 ? hitung5_(ss, p, soal) : soal.modul === 14 ? hitung4_(ss, p, soal) : (soal.modul === 13 ? hitung3_(ss, p, soal) : hitungMR_(ss, p, soal));
     return { result_id: String(p.result_id), nama: p.nama, session_id: p.session_id, nilai: m.nilai, tugas1: m.tugas1, tugas2: m.tugas2,
              mulai_aksi: m.mulai_aksi, detail: m.detail };
   }
@@ -699,6 +714,7 @@ function selesai_(ss, p) {
 
 // Teks soal untuk panel "Tugas Saya" (tanpa kunci jawaban paket review).
 function soalTampil_(soal) {
+  if (soal.modul === 1) return tampilF1_(soal);
   if (soal.modul === 11) return tampilMR_(soal);
   if (soal.modul === 13) return tampil3_(soal);
   if (soal.modul === 14) return tampil4_(soal);
@@ -732,6 +748,7 @@ function soalTampil2_(soal) {
 
 // Progres tanpa membuka kunci jawaban: jumlah request Tugas 1 + level tiap request Tugas 2.
 function progres_(ss, p, soal) {
+  if (soal.modul === 1) return progresF1_(ss, p, soal);
   if (soal.modul === 11) return progresMR_(ss, p, soal);
   if (soal.modul === 13) return progres3_(ss, p, soal);
   if (soal.modul === 14) return progres4_(ss, p, soal);
@@ -757,7 +774,7 @@ function progres2_(ss, p, soal) {
 }
 
 // Modul yang soal & penilaian otomatisnya sudah tersedia (module_no SmartFin): 11–15 = Modul SMMS 1–5.
-var MODUL_SIAP = ['11', '12', '13', '14', '15'];
+var MODUL_SIAP = ['1', '11', '12', '13', '14', '15'];   // 1 = SmartFin Modul 1 Kas & Kasbon
 function modulSiap_(p) { return MODUL_SIAP.indexOf(String(p.module_no || '12')) >= 0; }
 
 function cariPeserta_(ss, body, butuhKode) {
@@ -1700,6 +1717,258 @@ function progres5_(ss, p, soal) {
   if (!d.sr.some(function (x) { return po[2].items.some(function (it) { return String(it.delId) === String(x.DeliveryID); }); })) sisa.push('Tugas 3: kiriman ' + soal.t3.sj + ' belum diterima di site.');
   if (!d.eur.some(function (x) { return String(x.IssuedBy) === String(owner); })) sisa.push('Tugas 4a: belum ada serah terima ke end user.');
   if (!d.ret.some(function (x) { return String(x.ConfirmationID) === String(soal.t4.eurId); })) sisa.push('Tugas 4b: pengembalian barang belum dicatat.');
+  return { sisa: sisa };
+}
+
+// ===================== SOAL & PENILAIAN · SMARTFIN MODUL 1 (Kas & Kasbon) =====================
+// Data peserta di tab fin_cash_fund / fin_cash_request / fin_cash_expense / fin_document (kolom Latihan_Untuk).
+// Peserta berperan sebagai pemegang kas site (FIN-PC), approver nota (APC), approver uang keluar (APY)
+// dan finance HO yang membayar (FIN-AP).
+// Tugas 1 (25): input 3 nota kas site + lampiran; 1 nota pribadi tidak boleh diinput.
+// Tugas 2 (25): approval nota (APC): nota sendiri + 3 nota kas site lain (1 jebakan).
+// Tugas 3 (25): isi kas sampai plafon (ajukan, setujui APY, bayar) + antrean APY (isi kas lain, kasbon jebakan).
+// Tugas 4 (25): kasbon perjalanan dinas: ajukan, setujui, bayar, nota kasbon (1 jebakan), setujui, tutup kasbon.
+var F1_NOTA = [
+  { kode: 'BBM', toko: 'SPBU 64.751.07', alamat: 'Jl. Poros Handil, Kutai Kartanegara', items: [['Solar genset (liter)', 40, 6800]], akun: '5-1400', ket: 'Solar genset site' },
+  { kode: 'ATK', toko: 'Toko Sinar ATK', alamat: 'Jl. Gajah Mada No. 9, Samarinda', items: [['Kertas A4 80 gsm (rim)', 3, 55000], ['Tinta printer hitam', 1, 185000]], akun: '5-1400', ket: 'ATK kantor site' },
+  { kode: 'ALAT', toko: 'Toko Teknik Jaya', alamat: 'Jl. Soekarno Hatta Km 4, Balikpapan', items: [['Kunci pas set 8-24 mm', 1, 465000], ['Tang kombinasi 8"', 2, 75000]], akun: '5-1250', ket: 'Kunci pas set & tang' },
+  { kode: 'SEWA', toko: 'CV Mitra Genset', alamat: 'Jl. MT Haryono No. 40, Balikpapan', items: [['Sewa genset 5 kVA (hari)', 2, 350000]], akun: '5-1200', ket: 'Sewa genset 5 kVA 2 hari' },
+  { kode: 'MAKAN', toko: 'RM Padang Sederhana', alamat: 'Jl. Poros Handil No. 12', items: [['Nasi kotak rapat K3', 12, 28000]], akun: '5-1400', ket: 'Konsumsi rapat K3' },
+  { kode: 'SEMEN', toko: 'TB Sumber Bangunan', alamat: 'Jl. Pangeran Antasari No. 3', items: [['Semen 50 kg (sak)', 6, 72000]], akun: '5-1100', ket: 'Semen untuk pondasi pos jaga' }
+];
+var F1_PRIBADI = { kode: 'PRIBADI', toko: 'Bengkel Motor Jaya', alamat: 'Jl. Merdeka No. 7', items: [['Servis motor pribadi + ganti oli', 1, 285000]], akun: '5-1400', ket: 'Servis motor pribadi' };
+var F1_AKUN = { '5-1100': 'Beban Material Proyek', '5-1200': 'Beban Jasa / Sewa Alat Proyek', '5-1250': 'Beban Peralatan Kecil Proyek', '5-1400': 'Beban Operasional Site (Petty Cash)' };
+var F1_JEBAKAN_NOTA = {
+  NOMINAL_BEDA: { kunci: ['nominal', 'beda', 'tidak sesuai', 'selisih', 'salah input', 'jumlah', 'tidak cocok'], salah: 'Nilai yang diinput berbeda dengan total di foto nota' },
+  PRIBADI: { kunci: ['pribadi', 'bukan', 'operasional', 'tidak boleh', 'personal'], salah: 'Biaya pribadi tidak boleh dibayar dari kas site' },
+  KATEGORI_SALAH: { kunci: ['kategori', 'sewa', '5-1200', 'akun', 'salah'], salah: 'Sewa alat masuk Beban Jasa / Sewa Alat (5-1200), bukan Petty Cash (5-1400)' }
+};
+var F1_KUNCI_KASBON = ['pribadi', 'renovasi', 'bukan', 'operasional', 'tidak boleh', 'keperluan'];
+var F1_ORANG = { 89100001: 'Rudi Hartono', 89100002: 'Sinta Dewi', 89100003: 'Andi Pratama', 89100004: 'Bayu Saputra' };
+var F1_BANK = { 1: 'Mandiri Operasional HO', 2: 'BCA Proyek' };
+
+function f1Total_(n) { var s = 0; n.items.forEach(function (i) { s += i[1] * i[2]; }); return s; }
+function f1Nota_(src, no, tgl, ppn) {
+  var sub = f1Total_(src), p = ppn ? Math.round(sub * 0.11) : 0;
+  return { kode: src.kode, toko: src.toko, alamat: src.alamat, items: src.items, akun: src.akun, ket: src.ket, no: no, tanggal: tgl, ppn: p, total: sub + p, label: src.ket };
+}
+
+function buatSoalF1_(ss, p, now) {
+  var rid = Number(p.result_id), pt = putaran_(), r = rng_(rid * 523 + pt * 9311 + 41), owner = PESERTA_ID_BASE + rid;
+  var proj = r() < 0.5 ? '014' : '015', lok = proj === '014' ? 'Handil' : 'Tanjung Batu';
+  var pool = F1_NOTA.slice(); for (var i = pool.length - 1; i > 0; i--) { var j = Math.floor(r() * (i + 1)); var t = pool[i]; pool[i] = pool[j]; pool[j] = t; }
+  var tgl = function (d) { return ymd_(addDays_(now, -d)); };
+  var notas = [0, 1, 2].map(function (k) { return f1Nota_(pool[k], 'N-' + (1100 + (rid * 7 + k * 31 + pt) % 8800), tgl(k + 1), k === 0); });
+  var pribadi = f1Nota_(F1_PRIBADI, 'N-' + (1100 + (rid * 7 + 97 + pt) % 8800), tgl(1), false);
+  var urut = notas.concat([pribadi]); for (var u = urut.length - 1; u > 0; u--) { var z = Math.floor(r() * (u + 1)); var tt = urut[u]; urut[u] = urut[z]; urut[z] = tt; }
+  var opening = Math.round((2400000 + r() * 1200000) / 50000) * 50000;
+  var fund = { fund_id: 710000000 + rid, fund_name: 'Kas Site ' + proj + ' ' + lok, project_id: 'p-' + proj, custodian_id: owner, coa_code: '1-11' + String(10 + rid % 89),
+               ceiling: 10000000, max_per_note: 2000000, is_active: true, opening_balance: opening, Latihan_Untuk: String(rid) };
+  // Kas site lain (Rudi) dengan 3 nota menunggu APC: 2 benar, 1 jebakan
+  var jenis = ['NOMINAL_BEDA', 'PRIBADI', 'KATEGORI_SALAH'][Math.floor(r() * 3)];
+  var rudi = [
+    { ket: 'BBM operasional mobil site', akun: '5-1400', amount: 420000, doc: 'Foto nota No. 5521 — total Rp 420.000' },
+    { ket: 'Air minum galon pekerja', akun: '5-1400', amount: 168000, doc: 'Foto nota No. 778 — total Rp 168.000' }];
+  var trap = jenis === 'NOMINAL_BEDA' ? { ket: 'Pembelian kabel roll 50 m', akun: '5-1250', amount: 540000, doc: 'Foto nota No. 2231 — total Rp 450.000' }
+    : jenis === 'PRIBADI' ? { ket: 'Servis mobil pribadi Rudi', akun: '5-1400', amount: 650000, doc: 'Foto nota Bengkel Maju — total Rp 650.000' }
+    : { ket: 'Sewa excavator PC200 (4 jam)', akun: '5-1400', amount: 1800000, doc: 'Foto nota CV Alat Berat — total Rp 1.800.000' };
+  trap.trap = true;
+  var antrean = rudi.concat([trap]); for (var q = antrean.length - 1; q > 0; q--) { var w = Math.floor(r() * (q + 1)); var t0 = antrean[q]; antrean[q] = antrean[w]; antrean[w] = t0; }
+  antrean.forEach(function (x, k) { x.expense_id = 730000000 + rid * 10 + k; x.doc_id = 740000000 + rid * 10 + k; x.tgl = tgl(k + 1); });
+  var karyawan = r() < 0.5 ? 89100003 : 89100004;
+  var soal = { modul: 1, putaran: pt, proj: proj, fund: fund, notas: notas, pribadi: pribadi, urut: urut.map(function (n) { return n.no; }),
+    rudi: { fund_id: 720000000 + rid, notes: antrean, jenis: jenis, topup_id: 750000000 + rid * 10 + 1, topup: 1500000 },
+    kasbonTrap: { request_id: 750000000 + rid * 10 + 2, employee: 89100002, amount: 7500000 },
+    t3: { bank: 1, ref: 'TRF-' + (200000 + (rid * 37 + pt) % 700000) },
+    t4: { employee: karyawan, amount: 1000000, proj: '014', due: ymd_(addDays_(now, 7)), bank: 2, ref: 'TRF-' + (300000 + (rid * 53 + pt) % 600000), bankTutup: 1,
+          nota: [f1Nota_({ kode: 'BUS', toko: 'PO Bus Kaltim Indah', alamat: 'Terminal Batu Ampar, Balikpapan', items: [['Tiket bus Balikpapan–Handil PP', 2, 85000]], akun: '5-1400', ket: 'Tiket bus perjalanan dinas' }, 'T-' + (400 + rid % 500), tgl(1), false),
+                 f1Nota_({ kode: 'HOTEL', toko: 'Hotel Melati Handil', alamat: 'Jl. Poros Handil Km 2', items: [['Kamar standar (malam)', 2, 275000]], akun: '5-1400', ket: 'Hotel 2 malam perjalanan dinas' }, 'H-' + (800 + rid % 900), tgl(1), false)],
+          trap: f1Nota_({ kode: 'OLEH', toko: 'Toko Amplang Mama', alamat: 'Jl. Poros Handil No. 30', items: [['Amplang oleh-oleh keluarga', 3, 50000]], akun: '5-1400', ket: 'Oleh-oleh untuk keluarga' }, 'O-' + (100 + rid % 800), tgl(1), false) }
+  };
+  pasangSimulasiF1_(ss, p, soal);
+  return soal;
+}
+
+function pasangSimulasiF1_(ss, p, soal) {
+  var rid = String(p.result_id), now = new Date().toISOString(), R = soal.rudi;
+  upsert_(ss, 'fin_cash_fund', TABLES.fin_cash_fund, [soal.fund,
+    { fund_id: R.fund_id, fund_name: 'Kas Site Workshop Handil', project_id: 'p-014', custodian_id: 89100001, coa_code: '1-1190', ceiling: 8000000, max_per_note: 2000000,
+      is_active: true, opening_balance: 6000000, Latihan_Untuk: rid }]);
+  upsert_(ss, 'fin_cash_expense', TABLES.fin_cash_expense, R.notes.map(function (x) {
+    return { expense_id: x.expense_id, source: 'PETTY_CASH', fund_id: R.fund_id, expense_date: x.tgl, project_id: 'p-014', account_code: x.akun, description: x.ket,
+      amount: x.amount, ppn_amount: 0, status: 'SUBMITTED', submitted_by: 'Rudi Hartono', submitted_by_id: 89100001, created_at: now, Latihan_Untuk: rid };
+  }));
+  upsert_(ss, 'fin_document', TABLES.fin_document, R.notes.map(function (x) {
+    return { doc_id: x.doc_id, doc_type: 'NOTA_RECEIPT', expense_id: x.expense_id, request_id: null, file_url: null, file_name: null, ref_no: x.doc,
+      uploaded_by: 'Rudi Hartono', uploaded_at: now, Latihan_Untuk: rid };
+  }));
+  upsert_(ss, 'fin_cash_request', TABLES.fin_cash_request, [
+    { request_id: R.topup_id, kind: 'TOPUP', fund_id: R.fund_id, project_id: 'p-014', amount: R.topup, ppn_amount: 0, pph23_amount: 0, description: 'Isi ulang kas Workshop Handil',
+      status: 'PLANNED', requested_by: 'Rudi Hartono', requested_by_id: 89100001, created_at: now, Latihan_Untuk: rid },
+    { request_id: soal.kasbonTrap.request_id, kind: 'KASBON', employee_id: soal.kasbonTrap.employee, project_id: 'p-905', amount: soal.kasbonTrap.amount, ppn_amount: 0, pph23_amount: 0,
+      description: 'Pinjaman untuk renovasi rumah', status: 'PLANNED', requested_by: 'Sinta Dewi', requested_by_id: 89100002, created_at: now, Latihan_Untuk: rid }]);
+}
+function paketAdaF1_(ss, soal) { return keysOf_(ss, 'fin_cash_fund').indexOf(String(soal.fund.fund_id)) >= 0; }
+
+function tampilF1_(soal) {
+  var f = soal.fund, R = soal.rudi, t4 = soal.t4, semua = soal.notas.concat([soal.pribadi]);
+  var byNo = function (no) { return semua.filter(function (n) { return n.no === no; })[0]; };
+  var urut = soal.urut.map(byNo), sapa = { 89100003: 'Andi Pratama', 89100004: 'Bayu Saputra' };
+  var baris = function (n) { return n.no + ' · ' + n.tanggal + ' · ' + n.toko + ' · ' + n.items.map(function (i) { return i[0] + ' ' + i[1] + ' x ' + rupiah_(i[2]); }).join('; ') + (n.ppn ? ' · PPN ' + rupiah_(n.ppn) : '') + ' · TOTAL ' + rupiah_(n.total); };
+  return {
+    petunjuk: 'Semua tugas di menu Kas & Kasbon. Anda berperan sebagai pemegang kas site, approver nota (APC), approver uang keluar (APY), dan finance HO yang membayar. Setelah semua selesai, klik "Saya sudah selesai praktik".',
+    tugas: [
+      { judul: 'Tugas 1 · Input nota kas site (bobot 25)', baris: [
+        ['Kas Anda', f.fund_name + ' (proyek ' + soal.proj + ') · plafon ' + rupiah_(f.ceiling) + ' · batas per nota ' + rupiah_(f.max_per_note)],
+        ['Nota masuk minggu ini', urut.map(baris).join('\n')],
+        ['Cara', 'Di baris kas Anda klik "+ Nota". Isi tanggal, kategori biaya, keterangan, total nota (termasuk PPN), PPN, proyek ' + soal.proj + ', lalu lampirkan foto nota (unduh dari tombol di bawah). Nota ber-PPN wajib melampirkan Faktur Pajak.'],
+        ['Kategori biaya', 'Petty cash / operasional site 5-1400 · peralatan kecil 5-1250 · sewa alat 5-1200 · material 5-1100']
+      ], nota: urut, catatan: 'Hanya biaya operasional proyek yang boleh dibayar dari kas site. Nota yang tidak layak jangan diinput.' },
+      { judul: 'Tugas 2 · Approval nota (APC) (bobot 25)', baris: [
+        ['Antrean', 'Nota Anda dari Tugas 1, ditambah 3 nota dari Kas Site Workshop Handil (pemegang kas: Rudi Hartono).'],
+        ['Yang dicek', 'Klik "Dokumen" di tiap nota: total di foto nota harus sama dengan nilai yang diinput, biaya harus untuk operasional proyek (bukan pribadi), dan kategori biayanya benar.'],
+        ['Keputusan', 'Nota benar: Setujui. Nota bermasalah: Tolak dan tulis alasannya.']
+      ], catatan: 'Persetujuan tidak bisa dibatalkan.' },
+      { judul: 'Tugas 3 · Isi kas & approval uang keluar (APY) (bobot 25)', baris: [
+        ['3a · Isi kas Anda', 'Setelah nota Tugas 1 disetujui, klik "Isi kas" di baris kas Anda dan ajukan sampai plafon (nilai yang disarankan sistem).'],
+        ['3b · Setujui & bayar', 'Setujui pengajuan isi kas Anda (APY), lalu "Tandai Dibayar" dari rekening ' + F1_BANK[soal.t3.bank] + ' dengan no. bukti transfer ' + soal.t3.ref + '.'],
+        ['3c · Antrean APY lain', 'Ada pengajuan isi kas Kas Site Workshop Handil ' + rupiah_(R.topup) + ' dan kasbon Sinta Dewi ' + rupiah_(soal.kasbonTrap.amount) + '. Periksa keperluannya: setujui yang wajar, tolak yang tidak sesuai aturan (dengan alasan).']
+      ], catatan: 'Kasbon hanya untuk keperluan operasional perusahaan (perjalanan dinas, keperluan proyek).' },
+      { judul: 'Tugas 4 · Kasbon perjalanan dinas (bobot 25)', baris: [
+        ['4a · Ajukan', 'Klik "+ Kasbon": karyawan ' + sapa[t4.employee] + ', nilai ' + rupiah_(t4.amount) + ', target pertanggungjawaban ' + tglIndo_(t4.due) + ', proyek ' + t4.proj + ', keperluan "Perjalanan dinas ke site ' + t4.proj + '".'],
+        ['4b · Setujui & bayar', 'Setujui (APY), lalu "Tandai Dibayar" dari ' + F1_BANK[t4.bank] + ' dengan no. bukti ' + t4.ref + '.'],
+        ['4c · Nota kasbon', 'Klik "+ Nota" di baris kasbon. Nota yang diserahkan karyawan:\n' + t4.nota.concat([t4.trap]).map(baris).join('\n')],
+        ['4d · Selesaikan', 'Setujui nota kasbon yang benar (APC), lalu "Tutup kasbon". Sisa uang dikembalikan karyawan ke rekening ' + F1_BANK[t4.bankTutup] + '.']
+      ], nota: t4.nota.concat([t4.trap]), catatan: 'Nota yang bukan biaya perjalanan dinas tidak boleh dipertanggungjawabkan ke kasbon.' }
+    ]
+  };
+}
+
+function dataF1_(ss, rid) {
+  var all = loadAll_(function (t) { return t.indexOf('fin_') === 0; });
+  var f = function (t) { return (all[t] || []).filter(function (x) { return String(x.Latihan_Untuk || '') === String(rid); }); };
+  return { fund: f('fin_cash_fund'), req: f('fin_cash_request'), exp: f('fin_cash_expense'), doc: f('fin_document') };
+}
+function f1Docs_(d, expId) { return d.doc.filter(function (x) { return String(x.expense_id) === String(expId) && x.doc_type !== 'DIHAPUS'; }); }
+function f1NilaiNota_(d, e, n, maks) {
+  // maks dibagi: nilai 40%, kategori 25%, PPN 10%, tanggal 10%, lampiran 15%
+  var pn = 0, salah = [], docs = f1Docs_(d, e.expense_id);
+  if (Number(e.amount) === n.total) pn += 0.4; else salah.push('nilai ' + rupiah_(e.amount) + ', seharusnya ' + rupiah_(n.total));
+  if (e.account_code === n.akun) pn += 0.25; else salah.push('kategori ' + e.account_code + ', seharusnya ' + n.akun + ' ' + (F1_AKUN[n.akun] || ''));
+  if (Number(e.ppn_amount || 0) === Number(n.ppn || 0)) pn += 0.1; else salah.push('PPN ' + rupiah_(e.ppn_amount) + ', seharusnya ' + rupiah_(n.ppn));
+  if (String(e.expense_date).slice(0, 10) === n.tanggal) pn += 0.1; else salah.push('tanggal ' + String(e.expense_date).slice(0, 10) + ', seharusnya ' + n.tanggal);
+  var foto = docs.some(function (x) { return x.doc_type === 'NOTA_RECEIPT'; }), fak = docs.some(function (x) { return x.doc_type === 'NOTA_TAX'; });
+  if (foto && (!n.ppn || fak)) pn += 0.15; else salah.push(!foto ? 'foto nota belum dilampirkan' : 'Faktur Pajak belum dilampirkan');
+  return { poin: pn * maks, ket: salah.length ? salah.join('; ') : 'Sesuai' };
+}
+function f1Cari_(list, n) {
+  return list.filter(function (e) { return Number(e.amount) === n.total; })[0] ||
+         list.filter(function (e) { return lower_(e.description).indexOf(lower_(n.ket).split(' ')[0]) >= 0; })[0] || null;
+}
+
+function hitungF1_(ss, p, soal) {
+  var rid = Number(p.result_id), owner = PESERTA_ID_BASE + rid, d = dataF1_(ss, rid), f = soal.fund, R = soal.rudi, t4 = soal.t4;
+  var row = function (arr, label, pn, maks, ket) { arr.push({ label: label, poin: Math.round(pn), maks: maks, ket: ket }); return pn; };
+  var own = d.exp.filter(function (e) { return e.source === 'PETTY_CASH' && String(e.fund_id) === String(f.fund_id) && String(e.submitted_by_id) === String(owner); });
+  // ---------- Tugas 1 ----------
+  var R1 = [], n1 = 0, cocok = [];
+  soal.notas.forEach(function (n) {
+    var e = f1Cari_(own.filter(function (x) { return cocok.indexOf(x) < 0; }), n);
+    if (!e) { row(R1, n.no + ' · ' + n.ket, 0, 30, 'Belum diinput'); return; }
+    cocok.push(e);
+    var h = f1NilaiNota_(d, e, n, 30); n1 += row(R1, n.no + ' · ' + n.ket, h.poin, 30, h.ket);
+  });
+  var pri = own.filter(function (e) { return Number(e.amount) === soal.pribadi.total || lower_(e.description).indexOf('motor') >= 0 || lower_(e.description).indexOf('pribadi') >= 0; });
+  var p10 = pri.length ? 0 : (own.length ? 10 : 0);
+  n1 += row(R1, soal.pribadi.no + ' · nota pribadi', p10, 10, pri.length ? 'Jebakan: nota servis motor pribadi ikut diinput' : (own.length ? 'Benar: tidak diinput' : 'Dinilai setelah nota lain diinput'));
+  var lebih = own.filter(function (e) { return cocok.indexOf(e) < 0 && pri.indexOf(e) < 0; }).length;
+  if (lebih) { n1 = Math.max(0, n1 - 5 * lebih); row(R1, 'Nota berlebih', -5 * lebih, 0, lebih + ' nota di luar soal'); }
+  // ---------- Tugas 2 ----------
+  var R2 = [], n2 = 0;
+  var ownOk = cocok.filter(function (e) { return e.status === 'APPROVED'; }).length;
+  n2 += row(R2, 'Nota Anda (Tugas 1)', cocok.length ? 40 * ownOk / soal.notas.length : 0, 40, cocok.length ? ownOk + ' dari ' + soal.notas.length + ' nota disetujui' : 'Belum ada nota');
+  R.notes.forEach(function (x) {
+    var e = d.exp.filter(function (y) { return String(y.expense_id) === String(x.expense_id); })[0] || {}, st = e.status || 'SUBMITTED', pn = 0, ket;
+    if (!x.trap) { pn = st === 'APPROVED' ? 20 : 0; ket = st === 'APPROVED' ? 'Benar: disetujui' : st === 'REJECTED' ? 'Nota ini benar, tapi ditolak' : 'Belum diproses'; }
+    else {
+      var jb = F1_JEBAKAN_NOTA[R.jenis], al = lower_(e.reject_reason);
+      if (st === 'REJECTED') { pn = al.length < 10 ? 12 : (adaKunci_(al, jb.kunci) ? 20 : 16); ket = 'Ditolak' + (al.length < 10 ? ' (alasan terlalu singkat)' : adaKunci_(al, jb.kunci) ? ' dengan alasan tepat' : ' (alasan kurang tepat: ' + jb.salah + ')'); }
+      else if (st === 'APPROVED') ket = 'Jebakan lolos: ' + jb.salah;
+      else ket = 'Belum diproses (seharusnya ditolak: ' + jb.salah + ')';
+    }
+    n2 += row(R2, 'Rudi · ' + x.ket, pn, 20, ket);
+  });
+  // ---------- Tugas 3 ----------
+  var R3 = [], n3 = 0;
+  var tops = d.req.filter(function (r) { return r.kind === 'TOPUP' && String(r.fund_id) === String(f.fund_id) && r.status !== 'REJECTED'; });
+  var tp = tops[0];
+  if (!tp) row(R3, '3a · Isi kas', 0, 35, 'Belum diajukan');
+  else {
+    var penuh = Number(tp.amount) + Number(tp.saldo_saat_ajukan || 0) === Number(f.ceiling);
+    n3 += row(R3, '3a · Nilai isi kas', penuh ? 25 : 0, 25, penuh ? 'Sampai plafon (' + rupiah_(tp.amount) + ')' : rupiah_(tp.amount) + ' belum mengisi kas sampai plafon');
+    var setelah = cocok.length > 0 && cocok.every(function (e) { return e.status === 'APPROVED' && String(e.approved_at) <= String(tp.created_at); });
+    n3 += row(R3, '3a · Diajukan setelah nota disetujui', setelah ? 10 : 0, 10, setelah ? 'Sesuai' : 'Isi kas diajukan sebelum semua nota Tugas 1 disetujui');
+    var apr = ['APPROVED', 'PAID', 'CLOSED'].indexOf(tp.status) >= 0;
+    n3 += row(R3, '3b · Disetujui APY', apr ? 10 : 0, 10, apr ? 'Sesuai' : 'Belum disetujui');
+    var bayar = tp.status === 'PAID' && Number(tp.bank_id) === soal.t3.bank && normTeks_(tp.payment_ref) === normTeks_(soal.t3.ref);
+    n3 += row(R3, '3b · Dibayar', bayar ? 15 : (tp.status === 'PAID' ? 7 : 0), 15, bayar ? 'Sesuai' : tp.status === 'PAID' ? 'Rekening / no. bukti tidak sesuai soal (' + F1_BANK[soal.t3.bank] + ', ' + soal.t3.ref + ')' : 'Belum dibayar');
+  }
+  var rt = d.req.filter(function (r) { return String(r.request_id) === String(R.topup_id); })[0] || {};
+  var rOk = ['APPROVED', 'PAID'].indexOf(rt.status) >= 0;
+  n3 += row(R3, '3c · Isi kas Workshop Handil', rOk ? 15 : 0, 15, rOk ? 'Benar: disetujui' : rt.status === 'REJECTED' ? 'Pengajuan ini wajar, tapi ditolak' : 'Belum diproses');
+  var kt = d.req.filter(function (r) { return String(r.request_id) === String(soal.kasbonTrap.request_id); })[0] || {}, alk = lower_(kt.reject_reason);
+  var pk = kt.status === 'REJECTED' ? (alk.length < 10 ? 15 : (adaKunci_(alk, F1_KUNCI_KASBON) ? 25 : 20)) : 0;
+  n3 += row(R3, '3c · Kasbon Sinta Dewi', pk, 25, kt.status === 'REJECTED' ? 'Ditolak' + (alk.length < 10 ? ' (alasan terlalu singkat)' : '') : (kt.status && kt.status !== 'PLANNED' ? 'Jebakan lolos: kasbon untuk keperluan pribadi (renovasi rumah)' : 'Belum diproses (seharusnya ditolak: keperluan pribadi)'));
+  // ---------- Tugas 4 ----------
+  var R4 = [], n4 = 0;
+  var kb = d.req.filter(function (r) { return r.kind === 'KASBON' && String(r.requested_by_id) === String(owner) && String(r.request_id) !== String(soal.kasbonTrap.request_id); });
+  var k = kb.filter(function (r) { return Number(r.employee_id) === t4.employee; })[0] || kb[0];
+  if (!k) row(R4, '4a · Kasbon', 0, 100, 'Belum diajukan');
+  else {
+    var ok4a = (Number(k.employee_id) === t4.employee ? 7 : 0) + (Number(k.amount) === t4.amount ? 8 : 0) + (String(k.project_id) === 'p-' + t4.proj ? 6 : 0);
+    n4 += row(R4, '4a · Pengajuan', ok4a, 21, ok4a === 21 ? 'Sesuai' : 'Ada isian yang tidak sesuai (karyawan / nilai / proyek)');
+    var dis = ['APPROVED', 'PAID', 'CLOSED'].indexOf(k.status) >= 0;
+    n4 += row(R4, '4b · Disetujui APY', dis ? 5 : 0, 5, dis ? 'Sesuai' : 'Belum disetujui');
+    var byr = ['PAID', 'CLOSED'].indexOf(k.status) >= 0, byrOk = byr && Number(k.bank_id) === t4.bank && normTeks_(k.payment_ref) === normTeks_(t4.ref);
+    n4 += row(R4, '4b · Dibayar', byrOk ? 10 : (byr ? 5 : 0), 10, byrOk ? 'Sesuai' : byr ? 'Rekening / no. bukti tidak sesuai soal' : 'Belum dibayar');
+    var nk = d.exp.filter(function (e) { return String(e.kasbon_id) === String(k.request_id); }), pakai = [];
+    t4.nota.forEach(function (n) {
+      var e = f1Cari_(nk.filter(function (x) { return pakai.indexOf(x) < 0; }), n);
+      if (!e) { row(R4, '4c · ' + n.ket, 0, 12, 'Belum diinput'); return; }
+      pakai.push(e);
+      var h = f1NilaiNota_(d, e, n, 12); n4 += row(R4, '4c · ' + n.ket, h.poin, 12, h.ket);
+    });
+    var tr = nk.filter(function (e) { return Number(e.amount) === t4.trap.total || lower_(e.description).indexOf('oleh') >= 0; });
+    var trOk = tr.length === 0 || tr.every(function (e) { return e.status === 'REJECTED'; });
+    n4 += row(R4, '4c · Nota oleh-oleh', nk.length ? (trOk ? 10 : 0) : 0, 10, !nk.length ? 'Dinilai setelah nota kasbon diinput' : trOk ? (tr.length ? 'Benar: ditolak saat approval' : 'Benar: tidak dipertanggungjawabkan') : 'Jebakan: oleh-oleh keluarga ikut dipertanggungjawabkan');
+    var aprN = pakai.length && pakai.every(function (e) { return e.status === 'APPROVED'; });
+    n4 += row(R4, '4d · Nota kasbon disetujui', aprN ? 10 : 0, 10, aprN ? 'Sesuai' : 'Belum semua nota kasbon disetujui');
+    var tutup = k.status === 'CLOSED', bOk = tutup && (Number(k.close_diff || 0) === 0 || Number(k.close_bank_id) === t4.bankTutup);
+    n4 += row(R4, '4d · Kasbon ditutup', tutup ? (bOk ? 20 : 12) : 0, 20, tutup ? (bOk ? 'Sesuai (sisa ' + rupiah_(Math.max(Number(k.close_diff || 0), 0)) + ' dikembalikan)' : 'Rekening pengembalian tidak sesuai soal') : 'Belum ditutup');
+  }
+  var N = [n1, n2, n3, n4].map(function (x) { return Math.max(0, Math.round(x)); });
+  var mulai = own.length > 0 || d.exp.some(function (e) { return R.notes.some(function (x) { return String(x.expense_id) === String(e.expense_id) && e.status !== 'SUBMITTED'; }); }) || kb.length > 0;
+  return { nilai: Math.round((N[0] + N[1] + N[2] + N[3]) / 4), tugas1: N[0], tugas2: N[1], mulai_aksi: mulai,
+    detail: { tugas1: { judul: 'Tugas 1 · Input nota kas site (bobot 25)', nilai: N[0], rincian: R1 },
+              tugas2: { judul: 'Tugas 2 · Approval nota (bobot 25)', nilai: N[1], rincian: R2 },
+              tugas3: { judul: 'Tugas 3 · Isi kas & approval APY (bobot 25)', nilai: N[2], rincian: R3 },
+              tugas4: { judul: 'Tugas 4 · Kasbon (bobot 25)', nilai: N[3], rincian: R4 } } };
+}
+
+function progresF1_(ss, p, soal) {
+  var rid = Number(p.result_id), owner = PESERTA_ID_BASE + rid, d = dataF1_(ss, rid), sisa = [], f = soal.fund;
+  var own = d.exp.filter(function (e) { return e.source === 'PETTY_CASH' && String(e.fund_id) === String(f.fund_id); });
+  if (!own.length) sisa.push('Tugas 1: belum ada nota kas site yang diinput.');
+  var pend = d.exp.filter(function (e) { return e.status === 'SUBMITTED'; });
+  if (pend.length) sisa.push('Tugas 2: ' + pend.length + ' nota belum disetujui / ditolak.');
+  var tp = d.req.filter(function (r) { return r.kind === 'TOPUP' && String(r.fund_id) === String(f.fund_id) && r.status !== 'REJECTED'; })[0];
+  if (!tp) sisa.push('Tugas 3a: isi kas belum diajukan.');
+  else if (tp.status !== 'PAID') sisa.push('Tugas 3b: isi kas belum ' + (tp.status === 'PLANNED' ? 'disetujui' : 'dibayar') + '.');
+  var antre = d.req.filter(function (r) { return r.status === 'PLANNED' && Number(r.requested_by_id) !== owner; });
+  if (antre.length) sisa.push('Tugas 3c: ' + antre.length + ' pengajuan di antrean APY belum diproses.');
+  var k = d.req.filter(function (r) { return r.kind === 'KASBON' && String(r.requested_by_id) === String(owner); })[0];
+  if (!k) sisa.push('Tugas 4: kasbon belum diajukan.');
+  else if (k.status !== 'CLOSED') sisa.push('Tugas 4: kasbon belum ' + ({ PLANNED: 'disetujui', APPROVED: 'dibayar', PAID: 'ditutup' }[k.status] || 'selesai') + '.');
   return { sisa: sisa };
 }
 

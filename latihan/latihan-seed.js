@@ -50,7 +50,8 @@
   let fungsiRows = [];
   const rebuildKaryawan = () => { T.karyawanTbl = akunRows().concat(fungsiRows); };
   L.applyPeserta = function (list) {
-    PESERTA = (Array.isArray(list) ? list : []).filter((x) => x && x.result_id && x.nama);
+    // Hanya peserta modul SMMS (11–15); peserta modul SmartFin (1–7) memakai fin.fusion4app.com/latihan.
+    PESERTA = (Array.isArray(list) ? list : []).filter((x) => x && x.result_id && x.nama && !(Number(x.module_no) >= 1 && Number(x.module_no) <= 10));
     rebuildKaryawan();
   };
 
