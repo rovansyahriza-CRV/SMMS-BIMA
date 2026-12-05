@@ -46,7 +46,11 @@ var TABLES = {
   fin_cash_fund: { key: 'fund_id', show: ['fund_name', 'custodian_id', 'ceiling', 'max_per_note', 'opening_balance', 'Latihan_Untuk'] },
   fin_cash_request: { key: 'request_id', show: ['kind', 'employee_id', 'amount', 'description', 'status', 'requested_by', 'approved_by', 'payment_ref', 'reject_reason', 'Latihan_Untuk'] },
   fin_cash_expense: { key: 'expense_id', show: ['source', 'expense_date', 'account_code', 'description', 'amount', 'ppn_amount', 'status', 'submitted_by', 'reject_reason', 'Latihan_Untuk'] },
-  fin_document: { key: 'doc_id', show: ['doc_type', 'expense_id', 'request_id', 'ref_no', 'file_name', 'uploaded_by', 'Latihan_Untuk'] }
+  fin_document: { key: 'doc_id', show: ['doc_type', 'expense_id', 'request_id', 'invoice_id', 'ref_no', 'file_name', 'uploaded_by', 'Latihan_Untuk'] },
+  fin_po: { key: 'po_id', show: ['po_number', 'doc_type', 'vendor_name', 'project_code', 'term_text', 'mobilisasi_cost', 'Latihan_Untuk'] },
+  fin_po_line: { key: 'po_detail_id', show: ['po_id', 'item_description', 'po_qty', 'po_unit_price', 'qty_received', 'Latihan_Untuk'] },
+  fin_invoice: { key: 'invoice_id', show: ['invoice_no', 'po_id', 'invoice_date', 'due_date', 'total_amount', 'status', 'hold_reason', 'created_by', 'approved_by', 'cancel_reason', 'Latihan_Untuk'] },
+  fin_invoice_line: { key: 'line_id', show: ['invoice_id', 'po_detail_id', 'qty', 'unit_price', 'charge_type', 'Latihan_Untuk'] }
 };
 // Tab referensi: nama tab -> kunci di REF_DATA + kolom.
 var REF_TABS = {
@@ -451,6 +455,10 @@ function ensureSoal_(ss, p) {
   var hit = t.rows.filter(function (x) { return String(x.result_id) === String(p.result_id); })[0];
   if (hit) {
     var s0 = JSON.parse(hit.soal_json || '{}');
+    if (s0.modul === 2) {   // SmartFin Modul 2: pasang ulang PO & invoice simulasi bila terhapus
+      if (!paketAdaF2_(ss, s0)) pasangSimulasiF2_(ss, p, s0);
+      return s0;
+    }
     if (s0.modul === 1) {   // SmartFin Modul 1: pasang ulang kas & antrean simulasi bila terhapus
       if (!paketAdaF1_(ss, s0)) pasangSimulasiF1_(ss, p, s0);
       return s0;
@@ -474,6 +482,11 @@ function ensureSoal_(ss, p) {
     // paket terhapus (misal setelah Reset data latihan) -> buat ulang paketnya saja
     if (!paketAda_(ss, s0)) { s0.t2 = buatPaket_(ss, p, refData_(), new Date()); putRow_(t, SOAL_COLS, { result_id: p.result_id, nama: p.nama, dibuat: hit.dibuat, soal_json: JSON.stringify(s0) }); }
     return s0;
+  }
+  if (String(p.module_no) === '2') {
+    var f2 = buatSoalF2_(ss, p, new Date());
+    putRow_(t, SOAL_COLS, { result_id: p.result_id, nama: p.nama, dibuat: Utilities.formatDate(new Date(), 'Asia/Makassar', 'yyyy-MM-dd HH:mm:ss'), soal_json: JSON.stringify(f2) });
+    return f2;
   }
   if (String(p.module_no) === '1') {
     var f1 = buatSoalF1_(ss, p, new Date());
@@ -665,8 +678,8 @@ function nilaiT2_(soal, appr) {
 }
 function hitung_(ss, p, data) {
   var soal = ensureSoal_(ss, p), rid = Number(p.result_id);
-  if (soal.modul === 1 || soal.modul === 11 || soal.modul === 13 || soal.modul === 14 || soal.modul === 15) {
-    var m = soal.modul === 1 ? hitungF1_(ss, p, soal) : soal.modul === 15 ? hitung5_(ss, p, soal) : soal.modul === 14 ? hitung4_(ss, p, soal) : (soal.modul === 13 ? hitung3_(ss, p, soal) : hitungMR_(ss, p, soal));
+  if (soal.modul === 1 || soal.modul === 2 || soal.modul === 11 || soal.modul === 13 || soal.modul === 14 || soal.modul === 15) {
+    var m = soal.modul === 1 ? hitungF1_(ss, p, soal) : soal.modul === 2 ? hitungF2_(ss, p, soal) : soal.modul === 15 ? hitung5_(ss, p, soal) : soal.modul === 14 ? hitung4_(ss, p, soal) : (soal.modul === 13 ? hitung3_(ss, p, soal) : hitungMR_(ss, p, soal));
     return { result_id: String(p.result_id), nama: p.nama, session_id: p.session_id, nilai: m.nilai, tugas1: m.tugas1, tugas2: m.tugas2,
              mulai_aksi: m.mulai_aksi, detail: m.detail };
   }
@@ -715,6 +728,7 @@ function selesai_(ss, p) {
 // Teks soal untuk panel "Tugas Saya" (tanpa kunci jawaban paket review).
 function soalTampil_(soal) {
   if (soal.modul === 1) return tampilF1_(soal);
+  if (soal.modul === 2) return tampilF2_(soal);
   if (soal.modul === 11) return tampilMR_(soal);
   if (soal.modul === 13) return tampil3_(soal);
   if (soal.modul === 14) return tampil4_(soal);
@@ -749,6 +763,7 @@ function soalTampil2_(soal) {
 // Progres tanpa membuka kunci jawaban: jumlah request Tugas 1 + level tiap request Tugas 2.
 function progres_(ss, p, soal) {
   if (soal.modul === 1) return progresF1_(ss, p, soal);
+  if (soal.modul === 2) return progresF2_(ss, p, soal);
   if (soal.modul === 11) return progresMR_(ss, p, soal);
   if (soal.modul === 13) return progres3_(ss, p, soal);
   if (soal.modul === 14) return progres4_(ss, p, soal);
@@ -774,7 +789,7 @@ function progres2_(ss, p, soal) {
 }
 
 // Modul yang soal & penilaian otomatisnya sudah tersedia (module_no SmartFin): 11–15 = Modul SMMS 1–5.
-var MODUL_SIAP = ['1', '11', '12', '13', '14', '15'];   // 1 = SmartFin Modul 1 Kas & Kasbon
+var MODUL_SIAP = ['1', '2', '11', '12', '13', '14', '15'];   // 1 = SmartFin Modul 1 Kas & Kasbon
 function modulSiap_(p) { return MODUL_SIAP.indexOf(String(p.module_no || '12')) >= 0; }
 
 function cariPeserta_(ss, body, butuhKode) {
@@ -1969,6 +1984,275 @@ function progresF1_(ss, p, soal) {
   var k = d.req.filter(function (r) { return r.kind === 'KASBON' && String(r.requested_by_id) === String(owner); })[0];
   if (!k) sisa.push('Tugas 4: kasbon belum diajukan.');
   else if (k.status !== 'CLOSED') sisa.push('Tugas 4: kasbon belum ' + ({ PLANNED: 'disetujui', APPROVED: 'dibayar', PAID: 'ditutup' }[k.status] || 'selesai') + '.');
+  return { sisa: sisa };
+}
+
+// ===================== SOAL & PENILAIAN · SMARTFIN MODUL 2 (Hutang Vendor / AP) =====================
+// Data peserta di tab fin_po / fin_po_line / fin_invoice / fin_invoice_line / fin_document (kolom Latihan_Untuk).
+// Peserta berperan sebagai staf AP (FIN-AP) yang mencatat invoice vendor dan approver invoice (AI).
+// Tugas 1 (25): catat invoice material (PO) + lampiran → MATCHED.
+// Tugas 2 (25): catat invoice jasa (SO) dengan mobilisasi, PPN, PPh 23 + lampiran (termasuk timesheet) → MATCHED.
+// Tugas 3 (25): 2 invoice bermasalah: harga di atas PO dan qty melebihi penerimaan (catat apa adanya → HOLD → batalkan).
+// Tugas 4 (25): approval AI: invoice Tugas 1 & 2 + 2 invoice dari staf AP lain (1 jebakan → batalkan).
+var F2_VENDOR = {
+  91001: { nama: 'CV Baja Mandiri', alamat: 'Jl. Mulawarman No. 21, Balikpapan', npwp: '01.234.567.8-721.000', kode: 'BM' },
+  91002: { nama: 'PT Kaltim Crane Service', alamat: 'Jl. Soekarno Hatta Km 6, Balikpapan', npwp: '02.345.678.9-721.000', kode: 'KCS' },
+  91003: { nama: 'UD Sumber Elektrik', alamat: 'Jl. Ahmad Yani No. 88, Samarinda', npwp: '03.456.789.0-722.000', kode: 'SE' },
+  91004: { nama: 'PT Delta Pipa Nusantara', alamat: 'Kawasan Industri Kariangau, Balikpapan', npwp: '04.567.890.1-721.000', kode: 'DPN' },
+  91005: { nama: 'CV Karya Teknik', alamat: 'Jl. Jend. Sudirman No. 5, Balikpapan', npwp: '05.678.901.2-721.000', kode: 'KT' },
+  91006: { nama: 'PT Prima Safety Indonesia', alamat: 'Jl. Jend. Sudirman No. 120, Balikpapan', npwp: '06.789.012.3-721.000', kode: 'PSI' }
+};
+var F2_JEBAKAN = {
+  PPN_BEDA: { kunci: ['ppn', 'faktur', 'pajak', 'beda', 'tidak sesuai', 'selisih'], salah: 'PPN di Faktur Pajak berbeda dengan PPN yang dicatat' },
+  BUKAN_BIMA: { kunci: ['ditujukan', 'bukan', 'perusahaan lain', 'pt sinar', 'alamat', 'pembeli', 'nama'], salah: 'Invoice ditujukan ke perusahaan lain, bukan PT Bilal Mitra Aryatama' },
+  NO_BEDA: { kunci: ['nomor', 'no.', 'no ', 'beda', 'tidak sesuai', 'salah', 'dokumen'], salah: 'Nomor di invoice asli berbeda dengan nomor yang dicatat' }
+};
+var F2_KUNCI_HARGA = ['harga', 'selisih', 'tidak sesuai', 'lebih', 'revisi', 'mahal'];
+var F2_KUNCI_QTY = ['qty', 'jumlah', 'terima', 'belum', 'kurang', 'selisih', 'kuantitas', 'lebih'];
+
+function f2Inv_(vendorId, no, tgl, due, poNo, items, opt) {
+  opt = opt || {};
+  var sub = 0; items.forEach(function (i) { sub += i[1] * i[2]; });
+  var mob = opt.mob || 0, base = sub + mob, ppn = Math.round(base * 0.11), pph = opt.pph ? Math.round(base * 0.02) : 0, v = F2_VENDOR[vendorId];
+  return { jenis: 'invoice', vendor_id: vendorId, toko: v.nama, alamat: v.alamat, npwp: v.npwp, no: no, tanggal: tgl, due: due, po: poNo, items: items,
+           mob: mob, subtotal: base, ppn: ppn, pph: pph, total: base + ppn, bayar: base + ppn - pph, faktur: opt.faktur || '', label: 'Invoice ' + no,
+           kepada: opt.kepada || 'PT Bilal Mitra Aryatama' };
+}
+
+function buatSoalF2_(ss, p, now) {
+  var rid = Number(p.result_id), pt = putaran_(), r = rng_(rid * 677 + pt * 7919 + 13);
+  var tgl = function (d) { return ymd_(addDays_(now, -d)); }, jt = function (d, n) { return ymd_(addDays_(addDays_(now, -d), n)); };
+  var seq = function (k) { return String(100 + (rid * 13 + k * 7 + pt) % 900); };
+  var fak = function (k) { return '010.000-26.' + String(10000000 + (rid * 7919 + k * 104729 + pt) % 89999999); };
+  var po = function (k) { return 760000000 + rid * 10 + k; }, pd = function (k) { return 761000000 + rid * 100 + k; };
+  var qA1 = 8 + Math.floor(r() * 5), qA2 = 20 + Math.floor(r() * 4) * 5, hariB = 3 + Math.floor(r() * 3);
+  var A = { po_id: po(1), po_number: 'PO-2612-' + seq(1), doc_type: 'PO', vendor_id: 91001, proj: '015', term: '30 Days After Invoice Received', term_days: 30, mob: 0,
+            lines: [{ po_detail_id: pd(11), item: 'Plat besi 6 mm 1,2 x 2,4 m (lembar)', qty: qA1, price: 1250000, sj: 'SJ-BM-' + seq(2) },
+                    { po_detail_id: pd(12), item: 'Besi siku 50 x 50 x 5 mm 6 m (batang)', qty: qA2, price: 285000, sj: 'SJ-BM-' + seq(2) }] };
+  var B = { po_id: po(2), po_number: 'SO-2612-' + seq(3), doc_type: 'SO', vendor_id: 91002, proj: '014', term: 'Full After Received', term_days: 14, mob: 2500000,
+            lines: [{ po_detail_id: pd(21), item: 'Sewa mobile crane 25 T + operator (hari)', qty: hariB, price: 6500000, sj: 'TS-KCS-' + seq(4) }] };
+  var C = { po_id: po(3), po_number: 'PO-2612-' + seq(5), doc_type: 'PO', vendor_id: 91003, proj: '015', term: '30 Days After Invoice Received', term_days: 30, mob: 0,
+            lines: [{ po_detail_id: pd(31), item: 'Kabel NYY 4 x 16 mm (meter)', qty: 100, price: 145000, sj: 'SJ-SE-' + seq(6) }] };
+  var E = { po_id: po(4), po_number: 'PO-2611-' + seq(7), doc_type: 'PO', vendor_id: 91004, proj: '015', term: '30 Days After Invoice Received', term_days: 30, mob: 0,
+            lines: [{ po_detail_id: pd(41), item: 'Elbow 90° carbon steel 4" SCH 40 (pcs)', qty: 24, price: 185000, sj: 'SJ-DPN-' + seq(8) },
+                    { po_detail_id: pd(42), item: 'Flange WN 4" #150 (pcs)', qty: 12, price: 410000, sj: 'SJ-DPN-' + seq(8) }] };
+  var qD = 40, rD = 20 + Math.floor(r() * 3) * 5;
+  var D = { po_id: po(6), po_number: 'PO-2612-' + seq(17), doc_type: 'PO', vendor_id: 91006, proj: '014', term: '30 Days After Invoice Received', term_days: 30, mob: 0,
+            lines: [{ po_detail_id: pd(61), item: 'Sepatu safety S3 (pasang)', qty: qD, rcv: rD, price: 465000, sj: 'SJ-PSI-' + seq(18) }] };
+  var Fp = { po_id: po(5), po_number: 'PO-2611-' + seq(9), doc_type: 'PO', vendor_id: 91005, proj: '014', term: '30 Days After Invoice Received', term_days: 30, mob: 0,
+            lines: [{ po_detail_id: pd(51), item: 'Gate valve 2" #150 (pcs)', qty: 10, price: 720000, sj: 'SJ-KT-' + seq(10) }] };
+  var it = function (P, harga) { return P.lines.map(function (l, k) { return [l.item, l.qty, harga && harga[k] ? harga[k] : l.price]; }); };
+  var invA = f2Inv_(91001, 'INV/BM/2612/' + seq(11), tgl(3), jt(3, 30), A.po_number, it(A), { faktur: fak(1) });
+  var invB = f2Inv_(91002, 'KCS-INV-' + seq(12), tgl(2), jt(2, 14), B.po_number, it(B), { mob: B.mob, pph: true, faktur: fak(2) });
+  var invC = f2Inv_(91003, 'SE/INV/' + seq(13), tgl(2), jt(2, 30), C.po_number, it(C, [152000]), { faktur: fak(3) });
+  var invD = f2Inv_(91006, 'PSI/INV/' + seq(14), tgl(1), jt(1, 30), D.po_number, it(D), { faktur: fak(4) });
+  var jenis = ['PPN_BEDA', 'BUKAN_BIMA', 'NO_BEDA'][Math.floor(r() * 3)];
+  var invE = f2Inv_(91004, 'DPN/' + seq(15) + '/XI/26', tgl(6), jt(6, 30), E.po_number, it(E), { faktur: fak(5) });
+  var invF = f2Inv_(91005, 'KT-' + seq(16), tgl(5), jt(5, 30), Fp.po_number, it(Fp), { faktur: fak(6) });
+  var fDoc = { inv: 'Invoice asli ' + invF.no + ' · ditujukan ke PT Bilal Mitra Aryatama · total ' + rupiah_(invF.total),
+               tax: 'Faktur Pajak ' + invF.faktur + ' · PPN ' + rupiah_(invF.ppn) };
+  if (jenis === 'PPN_BEDA') fDoc.tax = 'Faktur Pajak ' + invF.faktur + ' · PPN ' + rupiah_(Math.round(invF.ppn * 0.9 / 1000) * 1000);
+  if (jenis === 'BUKAN_BIMA') fDoc.inv = 'Invoice asli ' + invF.no + ' · ditujukan ke PT Sinar Kontraktor Utama · total ' + rupiah_(invF.total);
+  if (jenis === 'NO_BEDA') fDoc.inv = 'Invoice asli KT-' + String(Number(seq(16)) + 211) + ' · ditujukan ke PT Bilal Mitra Aryatama · total ' + rupiah_(invF.total);
+  var soal = { modul: 2, putaran: pt, po: { A: A, B: B, C: C, D: D, E: E, F: Fp }, invA: invA, invB: invB, invC: invC, invD: invD, invE: invE, invF: invF,
+    sinta: { E: { invoice_id: 762000000 + rid * 10 + 1, line_ids: [763000000 + rid * 10 + 1, 763000000 + rid * 10 + 2], docs: [764000000 + rid * 10 + 1, 764000000 + rid * 10 + 2] },
+             F: { invoice_id: 762000000 + rid * 10 + 2, line_ids: [763000000 + rid * 10 + 3], docs: [764000000 + rid * 10 + 3, 764000000 + rid * 10 + 4], jenis: jenis, doc: fDoc } } };
+  pasangSimulasiF2_(ss, p, soal);
+  return soal;
+}
+
+function pasangSimulasiF2_(ss, p, soal) {
+  var rid = String(p.result_id), now = new Date().toISOString(), P = soal.po;
+  var poRows = [], lineRows = [];
+  ['A', 'B', 'C', 'D', 'E', 'F'].forEach(function (k) {
+    var x = P[k];
+    poRows.push({ po_id: x.po_id, po_number: x.po_number, doc_type: x.doc_type, vendor_id: x.vendor_id, vendor_name: F2_VENDOR[x.vendor_id].nama, project_code: x.proj,
+      term_text: x.term, term_days: x.term_days, mobilisasi_cost: x.mob, other_service_cost: 0, report: true, Latihan_Untuk: rid });
+    x.lines.forEach(function (l) {
+      lineRows.push({ po_detail_id: l.po_detail_id, po_id: x.po_id, item_description: l.item, po_qty: l.qty, po_unit_price: l.price, qty_received: l.rcv === undefined ? l.qty : l.rcv,
+        sj_no: l.sj, site_receipt: x.doc_type === 'SO' ? null : 'TRM-' + String(l.po_detail_id).slice(-5), Latihan_Untuk: rid });
+    });
+  });
+  upsert_(ss, 'fin_po', TABLES.fin_po, poRows);
+  upsert_(ss, 'fin_po_line', TABLES.fin_po_line, lineRows);
+  var S = soal.sinta, inv = [], lines = [], docs = [];
+  [['E', soal.invE, P.E], ['F', soal.invF, P.F]].forEach(function (z) {
+    var s = S[z[0]], v = z[1], x = z[2];
+    inv.push({ invoice_id: s.invoice_id, invoice_no: v.no, vendor_id: v.vendor_id, po_id: x.po_id, invoice_date: v.tanggal, due_date: v.due, subtotal: v.subtotal,
+      ppn_amount: v.ppn, pph23_amount: 0, total_amount: v.total, faktur_pajak_no: v.faktur, status: 'MATCHED', hold_reason: null, created_by: 'Sinta Dewi',
+      created_by_id: 89100002, created_at: now, Latihan_Untuk: rid });
+    x.lines.forEach(function (l, k) {
+      lines.push({ line_id: s.line_ids[k], invoice_id: s.invoice_id, po_detail_id: l.po_detail_id, qty: l.qty, unit_price: l.price, charge_type: null,
+        description: null, subtotal: l.qty * l.price, Latihan_Untuk: rid });
+    });
+    var lbl = z[0] === 'F' ? S.F.doc : { inv: 'Invoice asli ' + v.no + ' · ditujukan ke PT Bilal Mitra Aryatama · total ' + rupiah_(v.total), tax: 'Faktur Pajak ' + v.faktur + ' · PPN ' + rupiah_(v.ppn) };
+    docs.push({ doc_id: s.docs[0], doc_type: 'INV_INVOICE', invoice_id: s.invoice_id, ref_no: lbl.inv, uploaded_by: 'Sinta Dewi', uploaded_at: now, Latihan_Untuk: rid });
+    docs.push({ doc_id: s.docs[1], doc_type: 'INV_TAX', invoice_id: s.invoice_id, ref_no: lbl.tax, uploaded_by: 'Sinta Dewi', uploaded_at: now, Latihan_Untuk: rid });
+  });
+  upsert_(ss, 'fin_invoice', TABLES.fin_invoice, inv);
+  upsert_(ss, 'fin_invoice_line', TABLES.fin_invoice_line, lines);
+  upsert_(ss, 'fin_document', TABLES.fin_document, docs);
+}
+function paketAdaF2_(ss, soal) { return keysOf_(ss, 'fin_po').indexOf(String(soal.po.A.po_id)) >= 0; }
+
+function f2Baris_(v) {
+  return v.no + ' · ' + v.toko + ' · tgl ' + v.tanggal + ' · jatuh tempo ' + v.due + ' · ' + v.po + '\n' +
+    v.items.map(function (i) { return '   ' + i[0] + ': ' + i[1] + ' x ' + rupiah_(i[2]); }).join('\n') +
+    (v.mob ? '\n   Mobilisasi: ' + rupiah_(v.mob) : '') + '\n   PPN 11% ' + rupiah_(v.ppn) + ' · TOTAL ' + rupiah_(v.total) + (v.faktur ? ' · Faktur Pajak ' + v.faktur : '');
+}
+function tampilF2_(soal) {
+  var A = soal.invA, B = soal.invB, C = soal.invC, D = soal.invD, P = soal.po;
+  var ts = { jenis: 'timesheet', toko: B.toko, alamat: B.alamat, no: 'TS-' + B.no, tanggal: B.tanggal, po: B.po, hari: P.B.lines[0].qty, label: 'Timesheet ' + B.po, items: [] };
+  return {
+    petunjuk: 'Semua tugas di menu Hutang Vendor (AP). Anda berperan sebagai staf AP yang mencatat invoice vendor dan approver invoice (AI). Catat invoice persis seperti dokumen vendor. Setelah semua selesai, klik "Saya sudah selesai praktik".',
+    tugas: [
+      { judul: 'Tugas 1 · Catat invoice material (bobot 25)', baris: [
+        ['Invoice', f2Baris_(A)],
+        ['Cara', 'Klik "+ Invoice", pilih ' + P.A.po_number + ' — ' + A.toko + '. Isi no. invoice, tanggal invoice, jatuh tempo, qty & harga satuan sesuai invoice, centang PPN 11%, isi no. Faktur Pajak, lalu lampirkan Invoice asli dan Faktur Pajak (unduh dari tombol di bawah).'],
+        ['Hasil yang benar', 'Status invoice MATCHED (cocok dengan PO & penerimaan barang, dokumen lengkap).']
+      ], nota: [A], catatan: 'PO/SO, surat jalan, dan bukti terima site diambil otomatis dari SMMS, tidak perlu di-upload.' },
+      { judul: 'Tugas 2 · Catat invoice jasa / SO (bobot 25)', baris: [
+        ['Invoice', f2Baris_(B)],
+        ['PPh 23', 'Jasa sewa alat dipotong PPh 23 sebesar 2% x (sewa + mobilisasi) = ' + rupiah_(B.pph) + '. Isi di kolom PPh 23.'],
+        ['Cara', 'Pilih ' + P.B.po_number + '. Isi qty hari & harga sesuai invoice, isi biaya mobilisasi, PPN, PPh 23, no. Faktur Pajak. Lampirkan Invoice asli, Faktur Pajak, dan Timesheet (wajib untuk SO).'],
+        ['Hasil yang benar', 'Status MATCHED. Total yang dibayar = ' + rupiah_(B.bayar) + ' (total invoice − PPh 23).']
+      ], nota: [B, ts], catatan: 'Biaya mobilisasi tidak boleh melebihi penawaran vendor di RFQ.' },
+      { judul: 'Tugas 3 · Invoice bermasalah (bobot 25)', baris: [
+        ['Invoice masuk', f2Baris_(C) + '\n\n' + f2Baris_(D)],
+        ['Aturan', 'Invoice dicatat persis seperti dokumen vendor, jangan diubah. Kalau sistem menahan invoice (HOLD) karena tidak cocok dengan PO atau penerimaan barang, batalkan dengan alasan yang jelas supaya vendor mengirim invoice revisi.'],
+        ['Petunjuk', 'Bandingkan dengan harga PO dan jumlah barang yang sudah diterima di tabel "PO & 3-Way Match" di bawah daftar invoice.']
+      ], nota: [C, D], catatan: 'Jangan menyesuaikan harga atau qty sendiri. Koreksi harus datang dari vendor lewat invoice revisi.' },
+      { judul: 'Tugas 4 · Approval invoice (AI) (bobot 25)', baris: [
+        ['Antrean', 'Invoice Anda dari Tugas 1 & 2, ditambah 2 invoice yang dicatat staf AP lain (Sinta Dewi): ' + soal.invE.no + ' (' + soal.invE.toko + ') dan ' + soal.invF.no + ' (' + soal.invF.toko + ').'],
+        ['Yang dicek', 'Klik "Dokumen" di tiap invoice: invoice asli harus ditujukan ke PT Bilal Mitra Aryatama, nomornya sama dengan yang dicatat, dan PPN di Faktur Pajak sama dengan PPN yang dicatat.'],
+        ['Keputusan', 'Invoice benar: Approve. Invoice yang dokumennya tidak sesuai: Batalkan dengan alasan yang jelas.']
+      ], catatan: 'Approve mengakui hutang usaha dan membuat jurnal otomatis, tidak bisa dibatalkan.' }
+    ]
+  };
+}
+
+function dataF2_(ss, rid) {
+  var all = loadAll_(function (t) { return t.indexOf('fin_') === 0; });
+  var f = function (t) { return (all[t] || []).filter(function (x) { return String(x.Latihan_Untuk || '') === String(rid); }); };
+  return { inv: f('fin_invoice'), line: f('fin_invoice_line'), doc: f('fin_document') };
+}
+function f2Lines_(d, invId) { return d.line.filter(function (l) { return String(l.invoice_id) === String(invId); }); }
+function f2Docs_(d, invId) { return d.doc.filter(function (x) { return String(x.invoice_id) === String(invId) && x.doc_type !== 'DIHAPUS'; }).map(function (x) { return x.doc_type; }); }
+function f2NoSama_(a, b) { return normTeks_(a).replace(/\s/g, '') === normTeks_(b).replace(/\s/g, ''); }
+function f2Cari_(d, P, v, owner, kecuali) {
+  var list = d.inv.filter(function (i) { return String(i.po_id) === String(P.po_id) && String(i.created_by_id) === String(owner) && (kecuali || []).indexOf(i) < 0; });
+  return list.filter(function (i) { return f2NoSama_(i.invoice_no, v.no); })[0] || null;
+}
+function f2NilaiInv_(d, i, v, P, bobot, docsWajib) {
+  var R = [], pn = 0, salah = function (k, ok, maks, ket) { if (ok) pn += maks; else R.push(ket); };
+  salah('no', f2NoSama_(i.invoice_no, v.no), bobot.no, 'no. invoice ' + i.invoice_no + ', seharusnya ' + v.no);
+  salah('tgl', String(i.invoice_date).slice(0, 10) === v.tanggal, bobot.tgl, 'tanggal ' + String(i.invoice_date).slice(0, 10) + ', seharusnya ' + v.tanggal);
+  salah('due', String(i.due_date || '').slice(0, 10) === v.due, bobot.due, 'jatuh tempo ' + (String(i.due_date || '').slice(0, 10) || 'kosong') + ', seharusnya ' + v.due);
+  var L = f2Lines_(d, i.invoice_id), okL = P.lines.every(function (l, k) {
+    var x = L.filter(function (y) { return String(y.po_detail_id) === String(l.po_detail_id); })[0];
+    return x && Number(x.qty) === Number(v.items[k][1]) && Number(x.unit_price) === Number(v.items[k][2]);
+  });
+  salah('line', okL, bobot.line, 'qty / harga item tidak sesuai invoice');
+  if (bobot.mob) { var mob = L.filter(function (y) { return y.charge_type === 'MOBILISASI'; }).reduce(function (s, y) { return s + Number(y.subtotal || y.unit_price || 0); }, 0);
+    salah('mob', mob === v.mob, bobot.mob, 'mobilisasi ' + rupiah_(mob) + ', seharusnya ' + rupiah_(v.mob)); }
+  salah('ppn', Number(i.ppn_amount || 0) === v.ppn, bobot.ppn, 'PPN ' + rupiah_(i.ppn_amount) + ', seharusnya ' + rupiah_(v.ppn));
+  if (bobot.pph) salah('pph', Number(i.pph23_amount || 0) === v.pph, bobot.pph, 'PPh 23 ' + rupiah_(i.pph23_amount) + ', seharusnya ' + rupiah_(v.pph));
+  if (bobot.fak) salah('fak', f2NoSama_(i.faktur_pajak_no, v.faktur), bobot.fak, 'no. Faktur Pajak ' + (i.faktur_pajak_no || 'kosong') + ', seharusnya ' + v.faktur);
+  var docs = f2Docs_(d, i.invoice_id), kurang = docsWajib.filter(function (t) { return docs.indexOf(t) < 0; });
+  var nmDoc = { INV_INVOICE: 'Invoice asli', INV_TAX: 'Faktur Pajak', INV_WORK_REPORT: 'Timesheet' };
+  salah('doc', !kurang.length, bobot.doc, 'lampiran kurang: ' + kurang.map(function (t) { return nmDoc[t]; }).join(', '));
+  return { poin: pn, ket: R.length ? R.join('; ') : 'Sesuai' };
+}
+
+function hitungF2_(ss, p, soal) {
+  var rid = Number(p.result_id), owner = PESERTA_ID_BASE + rid, d = dataF2_(ss, rid), P = soal.po;
+  var row = function (arr, label, pn, maks, ket) { arr.push({ label: label, poin: Math.round(pn), maks: maks, ket: ket }); return pn; };
+  var own = d.inv.filter(function (i) { return String(i.created_by_id) === String(owner); });
+  var aktif = function (i) { return i && i.status !== 'CANCELLED'; };
+  // ---------- Tugas 1 ----------
+  var R1 = [], n1 = 0;
+  var iA = f2Cari_(d, P.A, soal.invA, owner) || own.filter(function (i) { return String(i.po_id) === String(P.A.po_id) && aktif(i); })[0];
+  if (!iA) row(R1, soal.invA.no, 0, 100, 'Belum dicatat');
+  else {
+    var hA = f2NilaiInv_(d, iA, soal.invA, P.A, { no: 15, tgl: 10, due: 10, line: 25, ppn: 15, fak: 10, doc: 15 }, ['INV_INVOICE', 'INV_TAX']);
+    n1 += row(R1, soal.invA.no + ' · isian & lampiran', hA.poin, 100, hA.ket);
+  }
+  // ---------- Tugas 2 ----------
+  var R2 = [], n2 = 0;
+  var iB = f2Cari_(d, P.B, soal.invB, owner) || own.filter(function (i) { return String(i.po_id) === String(P.B.po_id) && aktif(i); })[0];
+  if (!iB) row(R2, soal.invB.no, 0, 100, 'Belum dicatat');
+  else {
+    var hB = f2NilaiInv_(d, iB, soal.invB, P.B, { no: 10, tgl: 5, due: 10, line: 20, mob: 15, ppn: 10, pph: 15, doc: 15 }, ['INV_INVOICE', 'INV_TAX', 'INV_WORK_REPORT']);
+    n2 += row(R2, soal.invB.no + ' · isian & lampiran', hB.poin, 100, hB.ket);
+  }
+  // ---------- Tugas 3 ----------
+  var R3 = [], n3 = 0;
+  var cs = own.filter(function (i) { return String(i.po_id) === String(P.C.po_id); });
+  if (!cs.length) row(R3, soal.invC.no + ' · harga di atas PO', 0, 50, 'Belum dicatat (invoice yang diterima wajib dicatat lalu dibatalkan bila HOLD)');
+  else {
+    var cAsli = cs.filter(function (i) { return f2Lines_(d, i.invoice_id).some(function (l) { return Number(l.unit_price) === soal.invC.items[0][2]; }); });
+    var cUbah = cs.filter(function (i) { return cAsli.indexOf(i) < 0 && aktif(i); });
+    if (cUbah.length) row(R3, soal.invC.no + ' · harga di atas PO', 0, 50, 'Harga diubah menjadi harga PO. Invoice harus dicatat persis seperti dokumen vendor, lalu dibatalkan bila HOLD');
+    else {
+      var c = cAsli[0], pc = 20, kc = 'Dicatat sesuai dokumen vendor';
+      if (c.status === 'CANCELLED') {
+        var al = lower_(c.cancel_reason);
+        pc += al.length < 10 ? 18 : (adaKunci_(al, F2_KUNCI_HARGA) ? 30 : 24);
+        kc += ', dibatalkan' + (al.length < 10 ? ' (alasan terlalu singkat)' : adaKunci_(al, F2_KUNCI_HARGA) ? ' dengan alasan tepat' : ' (alasan kurang jelas: harga melebihi PO)');
+      } else kc += ', tapi belum dibatalkan (status ' + c.status + ')';
+      n3 += row(R3, soal.invC.no + ' · harga di atas PO', pc, 50, kc);
+    }
+  }
+  var dd = own.filter(function (i) { return String(i.po_id) === String(P.D.po_id); });
+  if (!dd.length) row(R3, soal.invD.no + ' · qty melebihi penerimaan', 0, 50, 'Belum dicatat (invoice yang diterima wajib dicatat lalu dibatalkan bila HOLD)');
+  else {
+    var dAsli = dd.filter(function (i) { return f2Lines_(d, i.invoice_id).some(function (l) { return Number(l.qty) === soal.invD.items[0][1]; }); });
+    var dUbah = dd.filter(function (i) { return dAsli.indexOf(i) < 0 && aktif(i); });
+    if (dUbah.length) row(R3, soal.invD.no + ' · qty melebihi penerimaan', 0, 50, 'Qty diubah dari dokumen vendor. Invoice harus dicatat persis seperti dokumen vendor, lalu dibatalkan bila HOLD');
+    else {
+      var x = dAsli[0], pq = 20, kq = 'Dicatat sesuai dokumen vendor';
+      if (x.status === 'CANCELLED') {
+        var alq = lower_(x.cancel_reason);
+        pq += alq.length < 10 ? 18 : (adaKunci_(alq, F2_KUNCI_QTY) ? 30 : 24);
+        kq += ', dibatalkan' + (alq.length < 10 ? ' (alasan terlalu singkat)' : adaKunci_(alq, F2_KUNCI_QTY) ? ' dengan alasan tepat' : ' (alasan kurang jelas: qty ditagih melebihi barang yang diterima)');
+      } else kq += ', tapi belum dibatalkan (status ' + x.status + ')';
+      n3 += row(R3, soal.invD.no + ' · qty melebihi penerimaan', pq, 50, kq);
+    }
+  }
+  // ---------- Tugas 4 ----------
+  var R4 = [], n4 = 0;
+  [[iA, soal.invA.no + ' (Tugas 1)'], [iB, soal.invB.no + ' (Tugas 2)']].forEach(function (z) {
+    var i = z[0], ok = i && i.status === 'APPROVED';
+    n4 += row(R4, 'Approve ' + z[1], ok ? 20 : 0, 20, ok ? 'Sesuai' : !i ? 'Invoice belum dicatat' : 'Belum di-approve (status ' + i.status + (i.hold_reason ? ': ' + i.hold_reason : '') + ')');
+  });
+  var S = soal.sinta, iE = d.inv.filter(function (i) { return String(i.invoice_id) === String(S.E.invoice_id); })[0] || {}, iF = d.inv.filter(function (i) { return String(i.invoice_id) === String(S.F.invoice_id); })[0] || {};
+  n4 += row(R4, 'Sinta · ' + soal.invE.no, iE.status === 'APPROVED' ? 25 : 0, 25, iE.status === 'APPROVED' ? 'Benar: di-approve' : iE.status === 'CANCELLED' ? 'Invoice ini benar, tapi dibatalkan' : 'Belum diproses');
+  var jb = F2_JEBAKAN[S.F.jenis], alf = lower_(iF.cancel_reason), pf = 0, kf;
+  if (iF.status === 'CANCELLED') { pf = alf.length < 10 ? 21 : (adaKunci_(alf, jb.kunci) ? 35 : 28); kf = 'Dibatalkan' + (alf.length < 10 ? ' (alasan terlalu singkat)' : adaKunci_(alf, jb.kunci) ? ' dengan alasan tepat' : ' (alasan kurang tepat: ' + jb.salah + ')'); }
+  else if (iF.status === 'APPROVED') kf = 'Jebakan lolos: ' + jb.salah;
+  else kf = 'Belum diproses (seharusnya dibatalkan: ' + jb.salah + ')';
+  n4 += row(R4, 'Sinta · ' + soal.invF.no, pf, 35, kf);
+  var N = [n1, n2, n3, n4].map(function (x) { return Math.max(0, Math.min(100, Math.round(x))); });
+  var mulai = own.length > 0 || ['APPROVED', 'CANCELLED'].indexOf(iE.status) >= 0 || ['APPROVED', 'CANCELLED'].indexOf(iF.status) >= 0;
+  return { nilai: Math.round((N[0] + N[1] + N[2] + N[3]) / 4), tugas1: N[0], tugas2: N[1], mulai_aksi: mulai,
+    detail: { tugas1: { judul: 'Tugas 1 · Invoice material (bobot 25)', nilai: N[0], rincian: R1 },
+              tugas2: { judul: 'Tugas 2 · Invoice jasa / SO (bobot 25)', nilai: N[1], rincian: R2 },
+              tugas3: { judul: 'Tugas 3 · Invoice bermasalah (bobot 25)', nilai: N[2], rincian: R3 },
+              tugas4: { judul: 'Tugas 4 · Approval invoice (bobot 25)', nilai: N[3], rincian: R4 } } };
+}
+
+function progresF2_(ss, p, soal) {
+  var rid = Number(p.result_id), owner = PESERTA_ID_BASE + rid, d = dataF2_(ss, rid), P = soal.po, sisa = [];
+  var own = d.inv.filter(function (i) { return String(i.created_by_id) === String(owner); });
+  var di = function (P0) { return own.filter(function (i) { return String(i.po_id) === String(P0.po_id); }); };
+  if (!di(P.A).length) sisa.push('Tugas 1: invoice ' + soal.invA.no + ' belum dicatat.');
+  if (!di(P.B).length) sisa.push('Tugas 2: invoice ' + soal.invB.no + ' belum dicatat.');
+  if (!di(P.C).length) sisa.push('Tugas 3: invoice ' + soal.invC.no + ' belum dicatat.');
+  if (!di(P.D).length) sisa.push('Tugas 3: invoice ' + soal.invD.no + ' belum dicatat.');
+  var hold = own.filter(function (i) { return i.status === 'HOLD'; });
+  if (hold.length) sisa.push('Ada ' + hold.length + ' invoice berstatus HOLD yang belum dibereskan.');
+  var siap = d.inv.filter(function (i) { return i.status === 'MATCHED'; });
+  if (siap.length) sisa.push('Tugas 4: ' + siap.length + ' invoice MATCHED belum di-approve / dibatalkan.');
   return { sisa: sisa };
 }
 
