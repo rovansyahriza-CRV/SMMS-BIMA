@@ -46,11 +46,12 @@ var TABLES = {
   fin_cash_fund: { key: 'fund_id', show: ['fund_name', 'custodian_id', 'ceiling', 'max_per_note', 'opening_balance', 'Latihan_Untuk'] },
   fin_cash_request: { key: 'request_id', show: ['kind', 'employee_id', 'amount', 'description', 'status', 'requested_by', 'approved_by', 'payment_ref', 'reject_reason', 'Latihan_Untuk'] },
   fin_cash_expense: { key: 'expense_id', show: ['source', 'expense_date', 'account_code', 'description', 'amount', 'ppn_amount', 'status', 'submitted_by', 'reject_reason', 'Latihan_Untuk'] },
-  fin_document: { key: 'doc_id', show: ['doc_type', 'expense_id', 'request_id', 'invoice_id', 'ref_no', 'file_name', 'uploaded_by', 'Latihan_Untuk'] },
+  fin_document: { key: 'doc_id', show: ['doc_type', 'expense_id', 'request_id', 'invoice_id', 'schedule_id', 'ref_no', 'file_name', 'uploaded_by', 'Latihan_Untuk'] },
   fin_po: { key: 'po_id', show: ['po_number', 'doc_type', 'vendor_name', 'project_code', 'term_text', 'mobilisasi_cost', 'Latihan_Untuk'] },
   fin_po_line: { key: 'po_detail_id', show: ['po_id', 'item_description', 'po_qty', 'po_unit_price', 'qty_received', 'Latihan_Untuk'] },
   fin_invoice: { key: 'invoice_id', show: ['invoice_no', 'po_id', 'invoice_date', 'due_date', 'total_amount', 'status', 'hold_reason', 'created_by', 'approved_by', 'cancel_reason', 'Latihan_Untuk'] },
-  fin_invoice_line: { key: 'line_id', show: ['invoice_id', 'po_detail_id', 'qty', 'unit_price', 'charge_type', 'Latihan_Untuk'] }
+  fin_invoice_line: { key: 'line_id', show: ['invoice_id', 'po_detail_id', 'qty', 'unit_price', 'charge_type', 'Latihan_Untuk'] },
+  fin_pay_schedule: { key: 'schedule_id', show: ['schedule_type', 'po_id', 'invoice_id', 'description', 'due_date', 'amount', 'status', 'approved_by', 'paid_amount', 'bank_id', 'payment_ref', 'parent_schedule_id', 'Latihan_Untuk'] }
 };
 // Tab referensi: nama tab -> kunci di REF_DATA + kolom.
 var REF_TABS = {
@@ -455,6 +456,10 @@ function ensureSoal_(ss, p) {
   var hit = t.rows.filter(function (x) { return String(x.result_id) === String(p.result_id); })[0];
   if (hit) {
     var s0 = JSON.parse(hit.soal_json || '{}');
+    if (s0.modul === 3) {   // SmartFin Modul 3: pasang ulang jadwal pembayaran simulasi bila terhapus
+      if (!paketAdaF3_(ss, s0)) pasangSimulasiF3_(ss, p, s0);
+      return s0;
+    }
     if (s0.modul === 2) {   // SmartFin Modul 2: pasang ulang PO & invoice simulasi bila terhapus
       if (!paketAdaF2_(ss, s0)) pasangSimulasiF2_(ss, p, s0);
       return s0;
@@ -482,6 +487,11 @@ function ensureSoal_(ss, p) {
     // paket terhapus (misal setelah Reset data latihan) -> buat ulang paketnya saja
     if (!paketAda_(ss, s0)) { s0.t2 = buatPaket_(ss, p, refData_(), new Date()); putRow_(t, SOAL_COLS, { result_id: p.result_id, nama: p.nama, dibuat: hit.dibuat, soal_json: JSON.stringify(s0) }); }
     return s0;
+  }
+  if (String(p.module_no) === '3') {
+    var f3 = buatSoalF3_(ss, p, new Date());
+    putRow_(t, SOAL_COLS, { result_id: p.result_id, nama: p.nama, dibuat: Utilities.formatDate(new Date(), 'Asia/Makassar', 'yyyy-MM-dd HH:mm:ss'), soal_json: JSON.stringify(f3) });
+    return f3;
   }
   if (String(p.module_no) === '2') {
     var f2 = buatSoalF2_(ss, p, new Date());
@@ -678,8 +688,8 @@ function nilaiT2_(soal, appr) {
 }
 function hitung_(ss, p, data) {
   var soal = ensureSoal_(ss, p), rid = Number(p.result_id);
-  if (soal.modul === 1 || soal.modul === 2 || soal.modul === 11 || soal.modul === 13 || soal.modul === 14 || soal.modul === 15) {
-    var m = soal.modul === 1 ? hitungF1_(ss, p, soal) : soal.modul === 2 ? hitungF2_(ss, p, soal) : soal.modul === 15 ? hitung5_(ss, p, soal) : soal.modul === 14 ? hitung4_(ss, p, soal) : (soal.modul === 13 ? hitung3_(ss, p, soal) : hitungMR_(ss, p, soal));
+  if (soal.modul === 1 || soal.modul === 2 || soal.modul === 3 || soal.modul === 11 || soal.modul === 13 || soal.modul === 14 || soal.modul === 15) {
+    var m = soal.modul === 1 ? hitungF1_(ss, p, soal) : soal.modul === 2 ? hitungF2_(ss, p, soal) : soal.modul === 3 ? hitungF3_(ss, p, soal) : soal.modul === 15 ? hitung5_(ss, p, soal) : soal.modul === 14 ? hitung4_(ss, p, soal) : (soal.modul === 13 ? hitung3_(ss, p, soal) : hitungMR_(ss, p, soal));
     return { result_id: String(p.result_id), nama: p.nama, session_id: p.session_id, nilai: m.nilai, tugas1: m.tugas1, tugas2: m.tugas2,
              mulai_aksi: m.mulai_aksi, detail: m.detail };
   }
@@ -729,6 +739,7 @@ function selesai_(ss, p) {
 function soalTampil_(soal) {
   if (soal.modul === 1) return tampilF1_(soal);
   if (soal.modul === 2) return tampilF2_(soal);
+  if (soal.modul === 3) return tampilF3_(soal);
   if (soal.modul === 11) return tampilMR_(soal);
   if (soal.modul === 13) return tampil3_(soal);
   if (soal.modul === 14) return tampil4_(soal);
@@ -764,6 +775,7 @@ function soalTampil2_(soal) {
 function progres_(ss, p, soal) {
   if (soal.modul === 1) return progresF1_(ss, p, soal);
   if (soal.modul === 2) return progresF2_(ss, p, soal);
+  if (soal.modul === 3) return progresF3_(ss, p, soal);
   if (soal.modul === 11) return progresMR_(ss, p, soal);
   if (soal.modul === 13) return progres3_(ss, p, soal);
   if (soal.modul === 14) return progres4_(ss, p, soal);
@@ -789,7 +801,7 @@ function progres2_(ss, p, soal) {
 }
 
 // Modul yang soal & penilaian otomatisnya sudah tersedia (module_no SmartFin): 11–15 = Modul SMMS 1–5.
-var MODUL_SIAP = ['1', '2', '11', '12', '13', '14', '15'];   // 1 = SmartFin Modul 1 Kas & Kasbon
+var MODUL_SIAP = ['1', '2', '3', '11', '12', '13', '14', '15'];   // 1 = SmartFin Modul 1 Kas & Kasbon
 function modulSiap_(p) { return MODUL_SIAP.indexOf(String(p.module_no || '12')) >= 0; }
 
 function cariPeserta_(ss, body, butuhKode) {
@@ -2253,6 +2265,194 @@ function progresF2_(ss, p, soal) {
   if (hold.length) sisa.push('Ada ' + hold.length + ' invoice berstatus HOLD yang belum dibereskan.');
   var siap = d.inv.filter(function (i) { return i.status === 'MATCHED'; });
   if (siap.length) sisa.push('Tugas 4: ' + siap.length + ' invoice MATCHED belum di-approve / dibatalkan.');
+  return { sisa: sisa };
+}
+
+// ===================== SOAL & PENILAIAN · SMARTFIN MODUL 3 (Pembayaran Vendor) =====================
+// Data peserta di tab fin_pay_schedule (+ fin_po / fin_po_line / fin_invoice / fin_invoice_line / fin_document).
+// Peserta berperan sebagai finance HO (FIN-AP) yang melengkapi dokumen & menandai lunas, dan approver APY.
+// Aturan rekening: proyek 015 dibayar dari BCA Proyek, selain itu dari Mandiri Operasional HO.
+// Tugas 1 (25): uang muka (DP) PO fabrikasi: lengkapi Invoice DP + Jaminan Uang Muka, setujui, bayar.
+// Tugas 2 (25): 2 pelunasan invoice jatuh tempo: setujui, bayar dari rekening yang benar.
+// Tugas 3 (25): bayar sebagian (kas terbatas), sisa otomatis jadi jadwal baru dan tidak dibayar.
+// Tugas 4 (25): prioritas kas: jadwal belum jatuh tempo & back-to-back (menunggu klien) tidak dibayar.
+var F3_VENDOR = {
+  91007: { nama: 'PT Tunas Fabrikasi Mandiri', alamat: 'Jl. Kariangau Km 8, Balikpapan', npwp: '07.890.123.4-721.000', kode: 'TFM' },
+  91008: { nama: 'CV Anugerah Logistik', alamat: 'Jl. Yos Sudarso No. 17, Balikpapan', npwp: '08.901.234.5-721.000', kode: 'AL' }
+};
+var F3_BANK = { 1: 'Mandiri Operasional HO', 2: 'BCA Proyek' };
+function f3Vendor_(id) { return F3_VENDOR[id] || F2_VENDOR[id]; }
+function f3Bank_(proj) { return proj === '015' ? 2 : 1; }
+
+function buatSoalF3_(ss, p, now) {
+  var rid = Number(p.result_id), pt = putaran_(), r = rng_(rid * 811 + pt * 6151 + 29);
+  var tgl = function (d) { return ymd_(addDays_(now, d)); };
+  var seq = function (k) { return String(100 + (rid * 17 + k * 11 + pt) % 900); };
+  var ref = function (k) { return 'TRF-' + String(100000 + (rid * 7919 + k * 3571 + pt) % 899999); };
+  var rp5 = function (lo, hi) { return Math.round((lo + r() * (hi - lo)) / 100000) * 100000; };
+  var po = function (k) { return 760000000 + rid * 10 + k; }, pd = function (k) { return 761000000 + rid * 100 + k; };
+  var inv = function (k) { return 762000000 + rid * 10 + k; }, sc = function (k) { return 765000000 + rid * 10 + k; };
+  // Tugas 1: DP 30% PO fabrikasi (proyek 015)
+  var totG = rp5(85000000, 120000000), dp = Math.round(totG * 0.3);
+  var G = { po_id: po(1), po_number: 'PO-2612-' + seq(1), doc_type: 'PO', vendor_id: 91007, proj: '015', term: 'Partial (DP 30%)', term_days: 30, total: totG,
+            item: 'Fabrikasi pipe support & platform (lot)' };
+  var t1 = { schedule_id: sc(1), amount: dp, bank: f3Bank_('015'), ref: ref(1),
+             dpInv: { jenis: 'invoice', vendor_id: 91007, toko: F3_VENDOR[91007].nama, alamat: F3_VENDOR[91007].alamat, npwp: F3_VENDOR[91007].npwp,
+                      no: 'TFM/PI/' + seq(2), tanggal: tgl(-1), due: tgl(6), po: G.po_number, items: [['Uang muka 30% ' + G.po_number, 1, dp]], mob: 0,
+                      subtotal: dp, ppn: 0, pph: 0, total: dp, faktur: '', label: 'Invoice DP ' + 'TFM/PI/' + seq(2), kepada: 'PT Bilal Mitra Aryatama' },
+             bond: { jenis: 'jaminan', no: 'JUM-' + seq(3) + '/BG/XII/26', penerbit: r() < 0.5 ? 'Bank Mandiri' : 'Bank BNI', nilai: dp, expiry: tgl(120),
+                     toko: F3_VENDOR[91007].nama, po: G.po_number, label: 'Jaminan Uang Muka' } };
+  t1.bond.tanggal = tgl(-1);
+  // Invoice siap bayar (sudah di-approve AI)
+  var mk = function (k, vendorId, proj, item, qty, price, dueOff, term, opt) {
+    opt = opt || {};
+    var sub = qty * price, ppn = Math.round(sub * 0.11), v = f3Vendor_(vendorId);
+    return { k: k, po_id: po(k), po_detail_id: pd(k * 10 + 1), po_number: 'PO-26' + (opt.bulan || '11') + '-' + seq(10 + k), vendor_id: vendorId, vendor_name: v.nama,
+             proj: proj, term: term, term_days: 30, item: item, qty: qty, price: price, invoice_id: inv(k), invoice_no: v.kode + '/INV/' + seq(20 + k),
+             invoice_date: tgl(-(30 - (dueOff || 0))), due: dueOff === null ? null : tgl(dueOff), sub: sub, ppn: ppn, total: sub + ppn,
+             schedule_id: sc(k), bank: f3Bank_(proj), ref: ref(k), waiting: !!opt.waiting, faktur: '010.000-26.' + String(10000000 + (rid * 104729 + k * 7919) % 89999999) };
+  };
+  var S2 = mk(2, 91004, '015', 'Pipa carbon steel 6" SCH 40 (batang)', 30, 1450000, -1, '30 Days After Invoice Received');
+  var S4 = mk(4, 91001, '014', 'Plat bordes 4,5 mm 1,2 x 2,4 m (lembar)', 20, 985000, 3, '30 Days After Invoice Received');
+  var S3 = mk(3, 91002, '015', 'Sewa mobile crane 50 T + operator (hari)', 5, 9500000, 2, '30 Days After Invoice Received');
+  var S5 = mk(5, 91003, '014', 'Kabel NYM 3 x 2,5 mm (roll)', 12, 1150000, 25, '30 Days After Invoice Received', { bulan: '12' });
+  var S6 = mk(6, 91008, '015', 'Jasa angkut material ke site Tanjung Batu (trip)', 6, 4200000, null, 'Back to Back Payment', { waiting: true });
+  var partial = Math.round(S3.total * 0.4 / 1000000) * 1000000;
+  var soal = { modul: 3, putaran: pt, G: G, t1: t1, S2: S2, S3: S3, S4: S4, S5: S5, S6: S6, partial: partial };
+  pasangSimulasiF3_(ss, p, soal);
+  return soal;
+}
+
+function pasangSimulasiF3_(ss, p, soal) {
+  var rid = String(p.result_id), now = new Date().toISOString(), G = soal.G;
+  var poRows = [{ po_id: G.po_id, po_number: G.po_number, doc_type: 'PO', vendor_id: G.vendor_id, vendor_name: F3_VENDOR[G.vendor_id].nama, project_code: G.proj,
+                  term_text: G.term, term_days: 30, mobilisasi_cost: 0, other_service_cost: 0, report: true, total: G.total, Latihan_Untuk: rid }];
+  var lines = [{ po_detail_id: 761000000 + Number(rid) * 100 + 11, po_id: G.po_id, item_description: G.item, po_qty: 1, po_unit_price: G.total, qty_received: 0, sj_no: null, site_receipt: null, Latihan_Untuk: rid }];
+  var invs = [], ilines = [], docs = [], sch = [];
+  sch.push({ schedule_id: soal.t1.schedule_id, po_id: G.po_id, invoice_id: null, schedule_type: 'ADVANCE', term_type: G.term, description: 'Uang muka 30%',
+             due_date: soal.t1.dpInv.tanggal, amount: soal.t1.amount, status: 'PLANNED', waiting_client: false, Latihan_Untuk: rid });
+  ['S2', 'S3', 'S4', 'S5', 'S6'].forEach(function (key, n) {
+    var x = soal[key];
+    poRows.push({ po_id: x.po_id, po_number: x.po_number, doc_type: 'PO', vendor_id: x.vendor_id, vendor_name: x.vendor_name, project_code: x.proj, term_text: x.term,
+                  term_days: 30, mobilisasi_cost: 0, other_service_cost: 0, report: true, total: x.sub, Latihan_Untuk: rid });
+    lines.push({ po_detail_id: x.po_detail_id, po_id: x.po_id, item_description: x.item, po_qty: x.qty, po_unit_price: x.price, qty_received: x.qty,
+                 sj_no: 'SJ-' + f3Vendor_(x.vendor_id).kode + '-' + String(x.po_detail_id).slice(-4), site_receipt: 'TRM-' + String(x.po_detail_id).slice(-5), Latihan_Untuk: rid });
+    invs.push({ invoice_id: x.invoice_id, invoice_no: x.invoice_no, vendor_id: x.vendor_id, po_id: x.po_id, invoice_date: x.invoice_date, due_date: x.due, subtotal: x.sub,
+                ppn_amount: x.ppn, pph23_amount: 0, total_amount: x.total, faktur_pajak_no: x.faktur, status: 'APPROVED', hold_reason: null, created_by: 'Sinta Dewi',
+                created_by_id: 89100002, approved_by: 'Andi Pratama', approved_at: now, created_at: now, Latihan_Untuk: rid });
+    ilines.push({ line_id: 763000000 + Number(rid) * 10 + n, invoice_id: x.invoice_id, po_detail_id: x.po_detail_id, qty: x.qty, unit_price: x.price, charge_type: null,
+                  subtotal: x.sub, Latihan_Untuk: rid });
+    docs.push({ doc_id: 764000000 + Number(rid) * 10 + n * 2, doc_type: 'INV_INVOICE', invoice_id: x.invoice_id, ref_no: 'Invoice asli ' + x.invoice_no, uploaded_by: 'Sinta Dewi', uploaded_at: now, Latihan_Untuk: rid });
+    docs.push({ doc_id: 764000000 + Number(rid) * 10 + n * 2 + 1, doc_type: 'INV_TAX', invoice_id: x.invoice_id, ref_no: 'Faktur Pajak ' + x.faktur, uploaded_by: 'Sinta Dewi', uploaded_at: now, Latihan_Untuk: rid });
+    sch.push({ schedule_id: x.schedule_id, po_id: x.po_id, invoice_id: x.invoice_id, schedule_type: 'SETTLEMENT', term_type: x.term, description: 'Pelunasan invoice ' + x.invoice_no,
+               due_date: x.due, amount: x.total, status: 'PLANNED', waiting_client: x.waiting, Latihan_Untuk: rid });
+  });
+  upsert_(ss, 'fin_po', TABLES.fin_po, poRows);
+  upsert_(ss, 'fin_po_line', TABLES.fin_po_line, lines);
+  upsert_(ss, 'fin_invoice', TABLES.fin_invoice, invs);
+  upsert_(ss, 'fin_invoice_line', TABLES.fin_invoice_line, ilines);
+  upsert_(ss, 'fin_document', TABLES.fin_document, docs);
+  upsert_(ss, 'fin_pay_schedule', TABLES.fin_pay_schedule, sch);
+}
+function paketAdaF3_(ss, soal) { return keysOf_(ss, 'fin_pay_schedule').indexOf(String(soal.t1.schedule_id)) >= 0; }
+
+function tampilF3_(soal) {
+  var t1 = soal.t1, S = function (x) { return x.vendor_name + ' · ' + x.invoice_no + ' · proyek ' + x.proj + ' · ' + rupiah_(x.total) + (x.due ? ' · jatuh tempo ' + tglIndo_(x.due) : ' · back to back'); };
+  return {
+    petunjuk: 'Semua tugas di menu Pembayaran. Anda berperan sebagai finance HO yang melengkapi dokumen dan menandai lunas, sekaligus approver pembayaran (APY). Aturan rekening: proyek 015 dibayar dari BCA Proyek, proyek lain dari Mandiri Operasional HO. Setelah semua selesai, klik "Saya sudah selesai praktik".',
+    tugas: [
+      { judul: 'Tugas 1 · Uang muka (DP) fabrikasi (bobot 25)', baris: [
+        ['Jadwal', soal.G.po_number + ' · ' + F3_VENDOR[91007].nama + ' · proyek 015 · nilai PO ' + rupiah_(soal.G.total) + ' · termin DP 30% = ' + rupiah_(t1.amount)],
+        ['1a · Dokumen', 'Klik "Dokumen" di jadwal uang muka. Upload Invoice DP (proforma) dan Jaminan Uang Muka. Untuk jaminan, isi no. jaminan, penerbit, nilai, dan tanggal berlaku persis seperti dokumen (unduh dari tombol di bawah).'],
+        ['1b · Setujui & bayar', 'Setelah dokumen lengkap, Setujui (APY), lalu "Tandai Lunas" dari rekening sesuai aturan, nilai penuh, no. bukti transfer ' + t1.ref + '.']
+      ], nota: [t1.dpInv, t1.bond], catatan: 'Uang muka tidak boleh dibayar sebelum ada Jaminan Uang Muka yang masih berlaku.' },
+      { judul: 'Tugas 2 · Pelunasan invoice jatuh tempo (bobot 25)', baris: [
+        ['Jadwal', S(soal.S2) + '\n' + S(soal.S4)],
+        ['Cara', 'Setujui (APY), lalu "Tandai Lunas" nilai penuh dari rekening sesuai aturan proyek. No. bukti transfer: ' + soal.S2.invoice_no + ' → ' + soal.S2.ref + ', ' + soal.S4.invoice_no + ' → ' + soal.S4.ref + '.']
+      ], catatan: 'Klik "Dokumen" untuk memastikan invoice, Faktur Pajak, surat jalan, dan bukti terima lengkap sebelum menyetujui.' },
+      { judul: 'Tugas 3 · Bayar sebagian (bobot 25)', baris: [
+        ['Jadwal', S(soal.S3)],
+        ['Instruksi Direktur', 'Saldo BCA Proyek minggu ini terbatas. Bayar sebagian dulu ' + rupiah_(soal.partial) + ' dengan no. bukti ' + soal.S3.ref + '. Sisanya dibayar minggu depan.'],
+        ['Cara', 'Setujui, lalu "Tandai Lunas" dan ubah "Nilai dibayar" menjadi ' + rupiah_(soal.partial) + '. Sistem otomatis membuat jadwal baru untuk sisanya. Jadwal sisa jangan disetujui atau dibayar dulu.']
+      ] },
+      { judul: 'Tugas 4 · Prioritas kas (bobot 25)', baris: [
+        ['Jadwal lain', S(soal.S5) + '\n' + S(soal.S6)],
+        ['Aturan', 'Minggu ini hanya jadwal yang jatuh tempo dalam 7 hari yang dibayar. Termin Back to Back baru dibayar setelah klien membayar BIMA (status "Menunggu klien").'],
+        ['Keputusan', 'Tentukan sendiri: jadwal yang belum waktunya jangan disetujui maupun dibayar.']
+      ], catatan: 'Membayar lebih awal mengganggu arus kas proyek.' }
+    ]
+  };
+}
+
+function dataF3_(ss, rid) {
+  var all = loadAll_(function (t) { return t.indexOf('fin_') === 0; });
+  var f = function (t) { return (all[t] || []).filter(function (x) { return String(x.Latihan_Untuk || '') === String(rid); }); };
+  return { sch: f('fin_pay_schedule'), doc: f('fin_document') };
+}
+function hitungF3_(ss, p, soal) {
+  var rid = Number(p.result_id), d = dataF3_(ss, rid);
+  var row = function (arr, label, pn, maks, ket) { arr.push({ label: label, poin: Math.round(pn), maks: maks, ket: ket }); return pn; };
+  var byId = function (id) { return d.sch.filter(function (x) { return String(x.schedule_id) === String(id); })[0] || {}; };
+  var sudahSetuju = function (s) { return ['APPROVED', 'PAID'].indexOf(s.status) >= 0; };
+  var nilaiBayar = function (arr, label, s, want, maks) {   // maks: [setuju, bayar, bank, ref]
+    var pn = 0, ket = [];
+    if (sudahSetuju(s)) pn += maks[0]; else ket.push('belum disetujui');
+    if (s.status === 'PAID') {
+      if (Number(s.paid_amount) === Number(want.amount)) pn += maks[1]; else ket.push('dibayar ' + rupiah_(s.paid_amount) + ', seharusnya ' + rupiah_(want.amount));
+      if (Number(s.bank_id) === want.bank) pn += maks[2]; else ket.push('rekening salah, seharusnya ' + F3_BANK[want.bank]);
+      if (normTeks_(s.payment_ref) === normTeks_(want.ref)) pn += maks[3]; else ket.push('no. bukti ' + (s.payment_ref || 'kosong') + ', seharusnya ' + want.ref);
+    } else ket.push('belum ditandai lunas');
+    return row(arr, label, pn, maks[0] + maks[1] + maks[2] + maks[3], ket.length ? ket.join('; ') : 'Sesuai');
+  };
+  // ---------- Tugas 1 ----------
+  var R1 = [], n1 = 0, t1 = soal.t1, s1 = byId(t1.schedule_id);
+  var docs = d.doc.filter(function (x) { return String(x.schedule_id) === String(t1.schedule_id) && x.doc_type !== 'DIHAPUS'; });
+  var dInv = docs.some(function (x) { return x.doc_type === 'ADV_INVOICE'; });
+  n1 += row(R1, '1a · Invoice DP', dInv ? 15 : 0, 15, dInv ? 'Terlampir' : 'Belum di-upload');
+  var b = docs.filter(function (x) { return x.doc_type === 'ADV_BOND'; }).pop();
+  if (!b) row(R1, '1a · Jaminan Uang Muka', 0, 35, 'Belum di-upload');
+  else {
+    var pb = 0, kb = [];
+    if (normTeks_(b.ref_no).replace(/\s/g, '') === normTeks_(t1.bond.no).replace(/\s/g, '')) pb += 10; else kb.push('no. jaminan ' + (b.ref_no || 'kosong') + ', seharusnya ' + t1.bond.no);
+    if (Number(b.bond_amount) === t1.bond.nilai) pb += 10; else kb.push('nilai ' + rupiah_(b.bond_amount) + ', seharusnya ' + rupiah_(t1.bond.nilai));
+    if (String(b.bond_expiry || '').slice(0, 10) === t1.bond.expiry) pb += 10; else kb.push('berlaku s/d ' + (String(b.bond_expiry || '').slice(0, 10) || 'kosong') + ', seharusnya ' + t1.bond.expiry);
+    if (lower_(b.bond_issuer).indexOf(lower_(t1.bond.penerbit).replace('bank ', '')) >= 0) pb += 5; else kb.push('penerbit ' + (b.bond_issuer || 'kosong') + ', seharusnya ' + t1.bond.penerbit);
+    n1 += row(R1, '1a · Jaminan Uang Muka', pb, 35, kb.length ? kb.join('; ') : 'Sesuai');
+  }
+  n1 += nilaiBayar(R1, '1b · Setujui & bayar DP', s1, { amount: t1.amount, bank: t1.bank, ref: t1.ref }, [15, 10, 15, 10]);
+  // ---------- Tugas 2 ----------
+  var R2 = [], n2 = 0;
+  [soal.S2, soal.S4].forEach(function (x) { n2 += nilaiBayar(R2, x.invoice_no + ' · proyek ' + x.proj, byId(x.schedule_id), { amount: x.total, bank: x.bank, ref: x.ref }, [10, 15, 15, 10]); });
+  // ---------- Tugas 3 ----------
+  var R3 = [], n3 = 0, s3 = byId(soal.S3.schedule_id);
+  n3 += nilaiBayar(R3, soal.S3.invoice_no + ' · bayar sebagian', s3, { amount: soal.partial, bank: soal.S3.bank, ref: soal.S3.ref }, [15, 35, 15, 10]);
+  var sisa = d.sch.filter(function (x) { return String(x.parent_schedule_id) === String(soal.S3.schedule_id); })[0];
+  var pSisa = !sisa ? 0 : (sisa.status === 'PLANNED' ? 25 : sisa.status === 'APPROVED' ? 12 : 0);
+  n3 += row(R3, 'Jadwal sisa', pSisa, 25, !sisa ? (s3.status === 'PAID' ? 'Dibayar penuh, seharusnya sebagian' : 'Belum ada (bayar sebagian dulu)') : sisa.status === 'PLANNED' ? 'Benar: sisa ' + rupiah_(sisa.amount) + ' menunggu minggu depan' : sisa.status === 'APPROVED' ? 'Sisa sudah disetujui, seharusnya ditunda' : 'Sisa ikut dibayar minggu ini');
+  // ---------- Tugas 4 ----------
+  var R4 = [], n4 = 0, aktif = d.sch.some(function (x) { return x.status === 'PAID'; });
+  [[soal.S5, 'belum jatuh tempo'], [soal.S6, 'back to back, menunggu klien']].forEach(function (z) {
+    var s = byId(z[0].schedule_id), pn = 0, ket;
+    if (!aktif) ket = 'Dinilai setelah Anda membayar jadwal lain';
+    else if (s.status === 'PLANNED') { pn = 50; ket = 'Benar: ditunda (' + z[1] + ')'; }
+    else if (s.status === 'APPROVED') { pn = 25; ket = 'Disetujui padahal ' + z[1] + ' (belum dibayar)'; }
+    else ket = 'Dibayar padahal ' + z[1];
+    n4 += row(R4, z[0].invoice_no + ' · ' + z[1], pn, 50, ket);
+  });
+  var N = [n1, n2, n3, n4].map(function (x) { return Math.max(0, Math.min(100, Math.round(x))); });
+  var mulai = d.sch.some(function (x) { return x.status !== 'PLANNED'; }) || docs.length > 0;
+  return { nilai: Math.round((N[0] + N[1] + N[2] + N[3]) / 4), tugas1: N[0], tugas2: N[1], mulai_aksi: mulai,
+    detail: { tugas1: { judul: 'Tugas 1 · Uang muka (DP) (bobot 25)', nilai: N[0], rincian: R1 },
+              tugas2: { judul: 'Tugas 2 · Pelunasan jatuh tempo (bobot 25)', nilai: N[1], rincian: R2 },
+              tugas3: { judul: 'Tugas 3 · Bayar sebagian (bobot 25)', nilai: N[2], rincian: R3 },
+              tugas4: { judul: 'Tugas 4 · Prioritas kas (bobot 25)', nilai: N[3], rincian: R4 } } };
+}
+function progresF3_(ss, p, soal) {
+  var d = dataF3_(ss, Number(p.result_id)), sisa = [];
+  var st = function (id) { return (d.sch.filter(function (x) { return String(x.schedule_id) === String(id); })[0] || {}).status; };
+  if (st(soal.t1.schedule_id) !== 'PAID') sisa.push('Tugas 1: uang muka belum ' + (st(soal.t1.schedule_id) === 'APPROVED' ? 'ditandai lunas' : 'dilengkapi / disetujui') + '.');
+  [soal.S2, soal.S4].forEach(function (x) { if (st(x.schedule_id) !== 'PAID') sisa.push('Tugas 2: ' + x.invoice_no + ' belum lunas.'); });
+  if (st(soal.S3.schedule_id) !== 'PAID') sisa.push('Tugas 3: pembayaran sebagian belum dilakukan.');
   return { sisa: sisa };
 }
 
