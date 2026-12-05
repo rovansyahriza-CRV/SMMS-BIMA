@@ -51,7 +51,10 @@ var TABLES = {
   fin_po_line: { key: 'po_detail_id', show: ['po_id', 'item_description', 'po_qty', 'po_unit_price', 'qty_received', 'Latihan_Untuk'] },
   fin_invoice: { key: 'invoice_id', show: ['invoice_no', 'po_id', 'invoice_date', 'due_date', 'total_amount', 'status', 'hold_reason', 'created_by', 'approved_by', 'cancel_reason', 'Latihan_Untuk'] },
   fin_invoice_line: { key: 'line_id', show: ['invoice_id', 'po_detail_id', 'qty', 'unit_price', 'charge_type', 'Latihan_Untuk'] },
-  fin_pay_schedule: { key: 'schedule_id', show: ['schedule_type', 'po_id', 'invoice_id', 'description', 'due_date', 'amount', 'status', 'approved_by', 'paid_amount', 'bank_id', 'payment_ref', 'parent_schedule_id', 'Latihan_Untuk'] }
+  fin_pay_schedule: { key: 'schedule_id', show: ['schedule_type', 'po_id', 'invoice_id', 'description', 'due_date', 'amount', 'status', 'approved_by', 'paid_amount', 'bank_id', 'payment_ref', 'parent_schedule_id', 'Latihan_Untuk'] },
+  fin_bank: { key: 'bank_id', show: ['bank_name', 'label', 'last4', 'coa_code', 'is_active', 'Latihan_Untuk'] },
+  fin_bank_txn: { key: 'txn_id', show: ['kind', 'bank_id', 'to_bank_id', 'txn_date', 'amount', 'account_code', 'description', 'status', 'requested_by', 'approved_by', 'reject_reason', 'Latihan_Untuk'] },
+  fin_bank_recon: { key: 'recon_id', show: ['bank_id', 'period_end', 'statement_balance', 'system_balance', 'difference', 'notes', 'status', 'approved_by', 'Latihan_Untuk'] }
 };
 // Tab referensi: nama tab -> kunci di REF_DATA + kolom.
 var REF_TABS = {
@@ -456,6 +459,10 @@ function ensureSoal_(ss, p) {
   var hit = t.rows.filter(function (x) { return String(x.result_id) === String(p.result_id); })[0];
   if (hit) {
     var s0 = JSON.parse(hit.soal_json || '{}');
+    if (s0.modul === 4) {   // SmartFin Modul 4: pasang ulang rekening & mutasi simulasi bila terhapus
+      if (!paketAdaF4_(ss, s0)) pasangSimulasiF4_(ss, p, s0);
+      return s0;
+    }
     if (s0.modul === 3) {   // SmartFin Modul 3: pasang ulang jadwal pembayaran simulasi bila terhapus
       if (!paketAdaF3_(ss, s0)) pasangSimulasiF3_(ss, p, s0);
       return s0;
@@ -487,6 +494,11 @@ function ensureSoal_(ss, p) {
     // paket terhapus (misal setelah Reset data latihan) -> buat ulang paketnya saja
     if (!paketAda_(ss, s0)) { s0.t2 = buatPaket_(ss, p, refData_(), new Date()); putRow_(t, SOAL_COLS, { result_id: p.result_id, nama: p.nama, dibuat: hit.dibuat, soal_json: JSON.stringify(s0) }); }
     return s0;
+  }
+  if (String(p.module_no) === '4') {
+    var f4 = buatSoalF4_(ss, p, new Date());
+    putRow_(t, SOAL_COLS, { result_id: p.result_id, nama: p.nama, dibuat: Utilities.formatDate(new Date(), 'Asia/Makassar', 'yyyy-MM-dd HH:mm:ss'), soal_json: JSON.stringify(f4) });
+    return f4;
   }
   if (String(p.module_no) === '3') {
     var f3 = buatSoalF3_(ss, p, new Date());
@@ -688,8 +700,8 @@ function nilaiT2_(soal, appr) {
 }
 function hitung_(ss, p, data) {
   var soal = ensureSoal_(ss, p), rid = Number(p.result_id);
-  if (soal.modul === 1 || soal.modul === 2 || soal.modul === 3 || soal.modul === 11 || soal.modul === 13 || soal.modul === 14 || soal.modul === 15) {
-    var m = soal.modul === 1 ? hitungF1_(ss, p, soal) : soal.modul === 2 ? hitungF2_(ss, p, soal) : soal.modul === 3 ? hitungF3_(ss, p, soal) : soal.modul === 15 ? hitung5_(ss, p, soal) : soal.modul === 14 ? hitung4_(ss, p, soal) : (soal.modul === 13 ? hitung3_(ss, p, soal) : hitungMR_(ss, p, soal));
+  if (soal.modul === 1 || soal.modul === 2 || soal.modul === 3 || soal.modul === 4 || soal.modul === 11 || soal.modul === 13 || soal.modul === 14 || soal.modul === 15) {
+    var m = soal.modul === 1 ? hitungF1_(ss, p, soal) : soal.modul === 2 ? hitungF2_(ss, p, soal) : soal.modul === 3 ? hitungF3_(ss, p, soal) : soal.modul === 4 ? hitungF4_(ss, p, soal) : soal.modul === 15 ? hitung5_(ss, p, soal) : soal.modul === 14 ? hitung4_(ss, p, soal) : (soal.modul === 13 ? hitung3_(ss, p, soal) : hitungMR_(ss, p, soal));
     return { result_id: String(p.result_id), nama: p.nama, session_id: p.session_id, nilai: m.nilai, tugas1: m.tugas1, tugas2: m.tugas2,
              mulai_aksi: m.mulai_aksi, detail: m.detail };
   }
@@ -740,6 +752,7 @@ function soalTampil_(soal) {
   if (soal.modul === 1) return tampilF1_(soal);
   if (soal.modul === 2) return tampilF2_(soal);
   if (soal.modul === 3) return tampilF3_(soal);
+  if (soal.modul === 4) return tampilF4_(soal);
   if (soal.modul === 11) return tampilMR_(soal);
   if (soal.modul === 13) return tampil3_(soal);
   if (soal.modul === 14) return tampil4_(soal);
@@ -776,6 +789,7 @@ function progres_(ss, p, soal) {
   if (soal.modul === 1) return progresF1_(ss, p, soal);
   if (soal.modul === 2) return progresF2_(ss, p, soal);
   if (soal.modul === 3) return progresF3_(ss, p, soal);
+  if (soal.modul === 4) return progresF4_(ss, p, soal);
   if (soal.modul === 11) return progresMR_(ss, p, soal);
   if (soal.modul === 13) return progres3_(ss, p, soal);
   if (soal.modul === 14) return progres4_(ss, p, soal);
@@ -801,7 +815,7 @@ function progres2_(ss, p, soal) {
 }
 
 // Modul yang soal & penilaian otomatisnya sudah tersedia (module_no SmartFin): 11–15 = Modul SMMS 1–5.
-var MODUL_SIAP = ['1', '2', '3', '11', '12', '13', '14', '15'];   // 1 = SmartFin Modul 1 Kas & Kasbon
+var MODUL_SIAP = ['1', '2', '3', '4', '11', '12', '13', '14', '15'];   // 1 = SmartFin Modul 1 Kas & Kasbon
 function modulSiap_(p) { return MODUL_SIAP.indexOf(String(p.module_no || '12')) >= 0; }
 
 function cariPeserta_(ss, body, butuhKode) {
@@ -2453,6 +2467,214 @@ function progresF3_(ss, p, soal) {
   if (st(soal.t1.schedule_id) !== 'PAID') sisa.push('Tugas 1: uang muka belum ' + (st(soal.t1.schedule_id) === 'APPROVED' ? 'ditandai lunas' : 'dilengkapi / disetujui') + '.');
   [soal.S2, soal.S4].forEach(function (x) { if (st(x.schedule_id) !== 'PAID') sisa.push('Tugas 2: ' + x.invoice_no + ' belum lunas.'); });
   if (st(soal.S3.schedule_id) !== 'PAID') sisa.push('Tugas 3: pembayaran sebagian belum dilakukan.');
+  return { sisa: sisa };
+}
+
+// ===================== SOAL & PENILAIAN · SMARTFIN MODUL 4 (Bank) =====================
+// Data peserta di tab fin_bank / fin_bank_txn / fin_bank_recon (kolom Latihan_Untuk).
+// Peserta berperan sebagai finance HO (FIN-AP) yang menginput mutasi & rekonsiliasi, sekaligus PJ yang menyetujui.
+// Saldo SmartFin latihan = jumlah mutasi disetujui (termasuk mutasi dari modul lain, jenis JOURNAL, tidak tampil di daftar).
+// Tugas 1 (25): tambah rekening baru + saldo awal sesuai rekening koran, setujui.
+// Tugas 2 (25): input mutasi dari rekening koran Mandiri (transfer, biaya admin, bunga, pajak bunga), setujui.
+// Tugas 3 (25): approval PJ mutasi BCA dari staf lain (1 nominal tidak sesuai rekening koran → tolak & input ulang).
+// Tugas 4 (25): rekonsiliasi Mandiri (harus cocok) & BCA (selisih setoran klien yang belum dicatat → beri penjelasan).
+var F4_KUNCI_NOMINAL = ['nominal', 'beda', 'tidak sesuai', 'selisih', 'salah', '150', 'rekening koran', 'jumlah'];
+var F4_KUNCI_SELISIH = ['setor', 'klien', 'piutang', 'belum', 'pertamina', 'phm', 'ar', 'invoice'];
+
+function buatSoalF4_(ss, p, now) {
+  var rid = Number(p.result_id), pt = putaran_(), r = rng_(rid * 937 + pt * 4973 + 7);
+  var tgl = function (d) { return ymd_(addDays_(now, -d)); };
+  var bid = function (k) { return 766000000 + rid * 10 + k; }, tid = function (k) { return 767000000 + rid * 100 + k; };
+  var ref = function (k) { return 'RK' + String(100000 + (rid * 7919 + k * 3571 + pt) % 899999); };
+  var mOpen = Math.round((180 + r() * 120) * 1000000), cOpen = Math.round((60 + r() * 40) * 1000000);
+  var bunga = Math.round((300 + r() * 250)) * 1000, pajak = Math.round(bunga * 0.2), bungaC = Math.round((150 + r() * 150)) * 1000;
+  var last4 = String(1000 + (rid * 37 + pt) % 9000);
+  var soal = { modul: 4, putaran: pt, cut: tgl(40), akhir: tgl(2),
+    bank: { mandiri: bid(1), bca: bid(2) },
+    baru: { bank_name: 'Bank BRI', label: 'BRI Proyek 016', last4: last4, tanggal: tgl(12), saldo: 1000000, ref: 'RK BRI ' + tgl(12).slice(0, 7) },
+    mandiri: { open: mOpen, jurnal: [[tgl(30), 'Penerimaan termin PT Pertamina Hulu Mahakam', 120000000], [tgl(20), 'Pembayaran PT Delta Pipa Nusantara', -48285000]],
+               input: [{ kind: 'TRANSFER', tanggal: tgl(10), nilai: 50000000, ket: 'Transfer dana proyek ke BRI Proyek 016', ref: ref(1) },
+                       { kind: 'ADMIN_FEE', tanggal: tgl(3), nilai: 25000, ket: 'Biaya administrasi bulanan', ref: '' },
+                       { kind: 'INTEREST', tanggal: tgl(2), nilai: bunga, ket: 'Bunga / jasa giro', ref: '' },
+                       { kind: 'INTEREST_TAX', tanggal: tgl(2), nilai: pajak, ket: 'Pajak bunga 20%', ref: '' }] },
+    bca: { open: cOpen, jurnal: [[tgl(25), 'Pembayaran CV Baja Mandiri', -21867000]],
+           sinta: [{ id: tid(51), kind: 'ADMIN_FEE', tanggal: tgl(3), nilai: 15000, ket: 'Biaya administrasi bulanan' },
+                   { id: tid(52), kind: 'INTEREST', tanggal: tgl(2), nilai: bungaC, ket: 'Jasa giro' },
+                   { id: tid(53), kind: 'OTHER_OUT', tanggal: tgl(8), nilai: 1500000, benar: 150000, akun: '6-1610', ket: 'Biaya provisi & administrasi pinjaman', trap: true }],
+           setoran: [tgl(4), 'SETORAN TRF PT PERTAMINA HULU MAHAKAM', 35000000] } };
+  pasangSimulasiF4_(ss, p, soal);
+  return soal;
+}
+
+function pasangSimulasiF4_(ss, p, soal) {
+  var rid = String(p.result_id), now = new Date().toISOString(), B = soal.bank, n = 0;
+  var tid = function () { n++; return 767000000 + Number(rid) * 100 + n; };
+  upsert_(ss, 'fin_bank', TABLES.fin_bank, [
+    { bank_id: B.mandiri, bank_name: 'Bank Mandiri', label: 'Mandiri Operasional HO', last4: '2231', coa_code: '1-1201', is_active: true, Latihan_Untuk: rid },
+    { bank_id: B.bca, bank_name: 'BCA', label: 'BCA Proyek', last4: '7710', coa_code: '1-1202', is_active: true, Latihan_Untuk: rid }]);
+  var tx = [
+    { txn_id: tid(), kind: 'OPENING', bank_id: B.mandiri, txn_date: soal.cut, amount: soal.mandiri.open, description: 'Saldo awal per ' + soal.cut, ref_no: 'RK Mandiri', status: 'APPROVED', requested_by: 'Sinta Dewi', approved_by: 'Andi Pratama', Latihan_Untuk: rid },
+    { txn_id: tid(), kind: 'OPENING', bank_id: B.bca, txn_date: soal.cut, amount: soal.bca.open, description: 'Saldo awal per ' + soal.cut, ref_no: 'RK BCA', status: 'APPROVED', requested_by: 'Sinta Dewi', approved_by: 'Andi Pratama', Latihan_Untuk: rid }];
+  soal.mandiri.jurnal.forEach(function (j) { tx.push({ txn_id: tid(), kind: 'JOURNAL', bank_id: B.mandiri, txn_date: j[0], amount: j[2], description: j[1], status: 'APPROVED', Latihan_Untuk: rid }); });
+  soal.bca.jurnal.forEach(function (j) { tx.push({ txn_id: tid(), kind: 'JOURNAL', bank_id: B.bca, txn_date: j[0], amount: j[2], description: j[1], status: 'APPROVED', Latihan_Untuk: rid }); });
+  soal.bca.sinta.forEach(function (s) {
+    tx.push({ txn_id: s.id, kind: s.kind, bank_id: B.bca, txn_date: s.tanggal, amount: s.nilai, account_code: s.akun || null, description: s.ket, ref_no: null,
+              status: 'PLANNED', requested_by: 'Sinta Dewi', requested_by_id: 89100002, created_at: now, Latihan_Untuk: rid });
+  });
+  upsert_(ss, 'fin_bank_txn', TABLES.fin_bank_txn, tx);
+}
+function paketAdaF4_(ss, soal) { return keysOf_(ss, 'fin_bank').indexOf(String(soal.bank.mandiri)) >= 0; }
+
+function f4Koran_(nama, no, awal, tglAwal, rows, akhir) {
+  return { jenis: 'koran', bank: nama, no: no, periode: tglAwal + ' s/d ' + akhir, saldo_awal: awal, rows: rows, label: 'Rekening koran ' + nama };
+}
+function tampilF4_(soal) {
+  var M = soal.mandiri, C = soal.bca, lbl = { TRANSFER: 'Transfer antar rekening', ADMIN_FEE: 'Biaya admin bank', INTEREST: 'Bunga / jasa giro', INTEREST_TAX: 'Pajak bunga' };
+  var korM = f4Koran_('Bank Mandiri · Mandiri Operasional HO', '****2231', M.open, soal.cut,
+    M.jurnal.map(function (j) { return [j[0], j[1], j[2]]; }).concat(M.input.map(function (x) {
+      return [x.tanggal, x.kind === 'TRANSFER' ? 'TRF KE BRI ' + soal.baru.last4 + ' ' + x.ref : x.kind === 'ADMIN_FEE' ? 'BIAYA ADM' : x.kind === 'INTEREST' ? 'BUNGA' : 'PAJAK BUNGA',
+              ['INTEREST'].indexOf(x.kind) >= 0 ? x.nilai : -x.nilai]; })), soal.akhir);
+  var korC = f4Koran_('BCA · BCA Proyek', '****7710', C.open, soal.cut,
+    C.jurnal.map(function (j) { return [j[0], j[1], j[2]]; }).concat([[C.setoran[0], C.setoran[1], C.setoran[2]]]).concat(C.sinta.map(function (s) {
+      return [s.tanggal, s.kind === 'ADMIN_FEE' ? 'BIAYA ADM' : s.kind === 'INTEREST' ? 'JASA GIRO' : 'BIAYA PROVISI PINJAMAN', s.kind === 'INTEREST' ? s.nilai : -(s.benar || s.nilai)]; })), soal.akhir);
+  var korB = f4Koran_('Bank BRI · ' + soal.baru.label, '****' + soal.baru.last4, 0, soal.baru.tanggal, [[soal.baru.tanggal, 'SETORAN AWAL PEMBUKAAN REKENING', soal.baru.saldo]], soal.baru.tanggal);
+  korB.label = 'Rekening koran BRI (pembukaan)';
+  return {
+    petunjuk: 'Semua tugas di menu Bank. Anda berperan sebagai finance HO yang menginput mutasi dan rekonsiliasi, sekaligus PJ yang menyetujui. Semua angka diambil dari rekening koran (unduh dari tombol di tiap tugas). Setelah semua selesai, klik "Saya sudah selesai praktik".',
+    tugas: [
+      { judul: 'Tugas 1 · Rekening baru & saldo awal (bobot 25)', baris: [
+        ['1a · Tambah rekening', 'Di form "Tambah Rekening": nama bank ' + soal.baru.bank_name + ', label ' + soal.baru.label + ', 4 digit terakhir ' + soal.baru.last4 + '.'],
+        ['1b · Saldo awal', 'Klik "+ Saldo awal": rekening ' + soal.baru.label + ', tanggal cut-off dan saldo sesuai rekening koran BRI (pembukaan), no. rekening koran "' + soal.baru.ref + '". Lalu setujui sebagai PJ.']
+      ], nota: [korB], catatan: 'Saldo awal hanya sekali per rekening. Mutasi sebelum tanggal cut-off tidak bisa diinput.' },
+      { judul: 'Tugas 2 · Mutasi dari rekening koran Mandiri (bobot 25)', baris: [
+        ['Yang diinput', 'Transaksi di rekening koran Mandiri yang belum ada di SmartFin: transfer ke BRI, biaya admin, bunga, dan pajak bunga. (Penerimaan termin & pembayaran vendor sudah tercatat otomatis dari modul lain.)'],
+        ['Cara', 'Klik "+ Mutasi": pilih jenis (' + Object.keys(lbl).map(function (k) { return lbl[k]; }).join(', ') + '), rekening, tanggal & nilai sesuai rekening koran. Untuk transfer pilih rekening tujuan BRI Proyek 016 dan isi no. referensi ' + M.input[0].ref + '. Setelah itu setujui sebagai PJ.']
+      ], nota: [korM], catatan: 'Kerjakan Tugas 1 dulu: transfer ke BRI butuh rekening BRI yang sudah ada.' },
+      { judul: 'Tugas 3 · Approval PJ mutasi BCA (bobot 25)', baris: [
+        ['Antrean', '3 mutasi rekening BCA Proyek yang diinput Sinta Dewi (status Menunggu PJ).'],
+        ['Yang dicek', 'Cocokkan jenis, tanggal, dan nilai tiap mutasi dengan rekening koran BCA.'],
+        ['Keputusan', 'Mutasi yang sesuai: Setujui. Mutasi yang tidak sesuai: Tolak dengan alasan, lalu input ulang mutasi dengan nilai yang benar (jenis Lainnya keluar, akun 6-1610) dan setujui.']
+      ], nota: [korC], catatan: 'Mutasi yang sudah disetujui langsung terposting ke jurnal dan tidak bisa ditolak lagi.' },
+      { judul: 'Tugas 4 · Rekonsiliasi bank (bobot 25)', baris: [
+        ['4a · Mandiri', 'Setelah Tugas 2 selesai, klik "+ Rekonsiliasi": rekening Mandiri Operasional HO, per tanggal ' + soal.akhir + ', saldo akhir rekening koran Mandiri. Selisih harus 0, lalu setujui sebagai PJ.'],
+        ['4b · BCA', 'Rekonsiliasi BCA Proyek per tanggal ' + soal.akhir + ' dengan saldo akhir rekening koran BCA. Kalau masih ada selisih, cari penyebabnya di rekening koran dan tulis penjelasannya di kolom "Penjelasan selisih", lalu setujui.']
+      ], catatan: 'Jangan menambah mutasi fiktif hanya supaya selisih jadi 0. Transaksi yang seharusnya dicatat modul lain cukup dijelaskan.' }
+    ]
+  };
+}
+
+function dataF4_(ss, rid) {
+  var all = loadAll_(function (t) { return t.indexOf('fin_') === 0; });
+  var f = function (t) { return (all[t] || []).filter(function (x) { return String(x.Latihan_Untuk || '') === String(rid); }); };
+  return { bank: f('fin_bank'), tx: f('fin_bank_txn'), rec: f('fin_bank_recon') };
+}
+function f4Saldo_(d, bankId, sampai) {
+  var IN = ['OPENING', 'INTEREST', 'OTHER_IN'];
+  return d.tx.filter(function (t) { return t.status === 'APPROVED' && String(t.txn_date).slice(0, 10) <= sampai; }).reduce(function (s, t) {
+    var a = Number(t.amount || 0);
+    if (t.kind === 'JOURNAL') return s + (String(t.bank_id) === String(bankId) ? a : 0);
+    if (t.kind === 'TRANSFER') return s + (String(t.bank_id) === String(bankId) ? -a : 0) + (String(t.to_bank_id) === String(bankId) ? a : 0);
+    if (String(t.bank_id) !== String(bankId)) return s;
+    return s + (IN.indexOf(t.kind) >= 0 ? a : -a);
+  }, 0);
+}
+function f4SaldoKoran_(k) { return k.rows.reduce(function (s, x) { return s + x[2]; }, k.saldo_awal); }
+
+function hitungF4_(ss, p, soal) {
+  var rid = Number(p.result_id), owner = PESERTA_ID_BASE + rid, d = dataF4_(ss, rid), B = soal.bank, tm = tampilF4_(soal);
+  var row = function (arr, label, pn, maks, ket) { arr.push({ label: label, poin: Math.round(pn), maks: maks, ket: ket }); return pn; };
+  var mine = d.tx.filter(function (t) { return String(t.requested_by_id) === String(owner) && t.status !== 'REJECTED'; });
+  var tglOk = function (t, want) { return String(t.txn_date).slice(0, 10) === want; };
+  // ---------- Tugas 1 ----------
+  var R1 = [], n1 = 0, nb = d.bank.filter(function (b) { return String(b.bank_id) !== String(B.mandiri) && String(b.bank_id) !== String(B.bca); });
+  var bri = nb.filter(function (b) { return lower_(b.bank_name + ' ' + b.label).indexOf('bri') >= 0; })[0] || nb[0];
+  if (!bri) row(R1, '1a · Rekening baru', 0, 100, 'Belum ditambahkan');
+  else {
+    var pb = (lower_(bri.bank_name).indexOf('bri') >= 0 ? 10 : 0) + (normTeks_(bri.label) === normTeks_(soal.baru.label) ? 10 : 0) + (String(bri.last4 || '') === soal.baru.last4 ? 10 : 0);
+    n1 += row(R1, '1a · Rekening baru', pb, 30, pb === 30 ? 'Sesuai' : 'Ada isian yang tidak sesuai (nama bank / label / 4 digit terakhir)');
+    var op = d.tx.filter(function (t) { return t.kind === 'OPENING' && String(t.bank_id) === String(bri.bank_id) && t.status !== 'REJECTED'; })[0];
+    if (!op) row(R1, '1b · Saldo awal', 0, 70, 'Belum diajukan');
+    else {
+      var po = (Number(op.amount) === soal.baru.saldo ? 30 : 0) + (tglOk(op, soal.baru.tanggal) ? 20 : 0) + (op.status === 'APPROVED' ? 20 : 0);
+      var ko = []; if (Number(op.amount) !== soal.baru.saldo) ko.push('saldo ' + rupiah_(op.amount) + ', seharusnya ' + rupiah_(soal.baru.saldo));
+      if (!tglOk(op, soal.baru.tanggal)) ko.push('tanggal ' + String(op.txn_date).slice(0, 10) + ', seharusnya ' + soal.baru.tanggal);
+      if (op.status !== 'APPROVED') ko.push('belum disetujui PJ');
+      n1 += row(R1, '1b · Saldo awal', po, 70, ko.length ? ko.join('; ') : 'Sesuai');
+    }
+  }
+  // ---------- Tugas 2 ----------
+  var R2 = [], n2 = 0, pakai = [], lbl = { TRANSFER: 'Transfer ke BRI', ADMIN_FEE: 'Biaya admin', INTEREST: 'Bunga', INTEREST_TAX: 'Pajak bunga' };
+  soal.mandiri.input.forEach(function (x) {
+    var c = mine.filter(function (t) { return t.kind === x.kind && String(t.bank_id) === String(B.mandiri) && pakai.indexOf(t) < 0; });
+    var t = c.filter(function (y) { return Number(y.amount) === x.nilai; })[0] || c[0];
+    if (!t) { row(R2, lbl[x.kind], 0, 25, 'Belum diinput'); return; }
+    pakai.push(t);
+    var pn = 0, k = [];
+    if (Number(t.amount) === x.nilai) pn += 8; else k.push('nilai ' + rupiah_(t.amount) + ', seharusnya ' + rupiah_(x.nilai));
+    if (tglOk(t, x.tanggal)) pn += 5; else k.push('tanggal ' + String(t.txn_date).slice(0, 10) + ', seharusnya ' + x.tanggal);
+    if (x.kind === 'TRANSFER') { if (bri && String(t.to_bank_id) === String(bri.bank_id)) pn += 2; else k.push('rekening tujuan bukan ' + soal.baru.label); } else pn += 2;
+    if (t.status === 'APPROVED') pn += 10; else k.push('belum disetujui PJ');
+    n2 += row(R2, lbl[x.kind], pn, 25, k.length ? k.join('; ') : 'Sesuai');
+  });
+  var lebihM = mine.filter(function (t) { return String(t.bank_id) === String(B.mandiri) && pakai.indexOf(t) < 0 && t.kind !== 'OPENING'; }).length;
+  if (lebihM) { n2 = Math.max(0, n2 - 10 * lebihM); row(R2, 'Mutasi berlebih', -10 * lebihM, 0, lebihM + ' mutasi Mandiri di luar rekening koran'); }
+  // ---------- Tugas 3 ----------
+  var R3 = [], n3 = 0;
+  soal.bca.sinta.forEach(function (s) {
+    var t = d.tx.filter(function (y) { return String(y.txn_id) === String(s.id); })[0] || {}, pn = 0, ket;
+    if (!s.trap) { pn = t.status === 'APPROVED' ? 25 : 0; ket = t.status === 'APPROVED' ? 'Benar: disetujui' : t.status === 'REJECTED' ? 'Mutasi ini sesuai rekening koran, tapi ditolak' : 'Belum diproses'; }
+    else {
+      var al = lower_(t.reject_reason);
+      if (t.status === 'REJECTED') { pn = al.length < 10 ? 18 : (adaKunci_(al, F4_KUNCI_NOMINAL) ? 30 : 24); ket = 'Ditolak' + (al.length < 10 ? ' (alasan terlalu singkat)' : adaKunci_(al, F4_KUNCI_NOMINAL) ? ' dengan alasan tepat' : ' (alasan kurang jelas: nominal tidak sesuai rekening koran)'); }
+      else if (t.status === 'APPROVED') ket = 'Jebakan lolos: rekening koran mencatat ' + rupiah_(s.benar) + ', bukan ' + rupiah_(s.nilai);
+      else ket = 'Belum diproses (seharusnya ditolak: nominal tidak sesuai rekening koran)';
+    }
+    n3 += row(R3, 'Sinta · ' + s.ket + ' ' + rupiah_(s.nilai), pn, s.trap ? 30 : 25, ket);
+  });
+  var tr = soal.bca.sinta.filter(function (s) { return s.trap; })[0];
+  var ul = mine.filter(function (t) { return String(t.bank_id) === String(B.bca) && t.kind === 'OTHER_OUT'; });
+  var u = ul.filter(function (t) { return Number(t.amount) === tr.benar; })[0];
+  var pu = u ? (u.status === 'APPROVED' ? 10 : 5) + (u.account_code === tr.akun ? 5 : 0) + (tglOk(u, tr.tanggal) ? 5 : 0) : 0;
+  n3 += row(R3, 'Input ulang provisi ' + rupiah_(tr.benar), pu, 20, !u ? (ul.length ? 'Diinput dengan nilai ' + rupiah_(ul[0].amount) + ', seharusnya ' + rupiah_(tr.benar) : 'Belum diinput ulang') :
+    pu === 20 ? 'Sesuai' : [u.status !== 'APPROVED' ? 'belum disetujui' : '', u.account_code !== tr.akun ? 'akun seharusnya ' + tr.akun : '', !tglOk(u, tr.tanggal) ? 'tanggal seharusnya ' + tr.tanggal : ''].filter(Boolean).join('; '));
+  // ---------- Tugas 4 ----------
+  var R4 = [], n4 = 0, korM = tm.tugas[1].nota[0], korC = tm.tugas[2].nota[0], sM = f4SaldoKoran_(korM), sC = f4SaldoKoran_(korC);
+  var rec = function (bankId) { return d.rec.filter(function (x) { return String(x.bank_id) === String(bankId) && String(x.period_end).slice(0, 10) === soal.akhir; })[0]; };
+  var rm = rec(B.mandiri);
+  if (!rm) row(R4, '4a · Rekonsiliasi Mandiri', 0, 50, 'Belum dibuat');
+  else {
+    var pm = 0, km = [];
+    if (Number(rm.statement_balance) === sM) pm += 20; else km.push('saldo rekening koran ' + rupiah_(rm.statement_balance) + ', seharusnya ' + rupiah_(sM));
+    if (rm.status === 'APPROVED') { pm += 15; if (Number(rm.difference) === 0) pm += 15; else km.push('disetujui dengan selisih ' + rupiah_(rm.difference) + ' (lengkapi mutasi Tugas 2)'); }
+    else km.push('belum disetujui PJ');
+    n4 += row(R4, '4a · Rekonsiliasi Mandiri', pm, 50, km.length ? km.join('; ') : 'Sesuai, selisih 0');
+  }
+  var rc = rec(B.bca);
+  if (!rc) row(R4, '4b · Rekonsiliasi BCA', 0, 50, 'Belum dibuat');
+  else {
+    var pc = 0, kc = [];
+    if (Number(rc.statement_balance) === sC) pc += 20; else kc.push('saldo rekening koran ' + rupiah_(rc.statement_balance) + ', seharusnya ' + rupiah_(sC));
+    if (adaKunci_(rc.notes, F4_KUNCI_SELISIH)) pc += 20; else kc.push(rc.notes ? 'penjelasan selisih kurang tepat (setoran klien belum dicatat di AR)' : 'penjelasan selisih kosong');
+    if (rc.status === 'APPROVED') pc += 10; else kc.push('belum disetujui PJ');
+    n4 += row(R4, '4b · Rekonsiliasi BCA', pc, 50, kc.length ? kc.join('; ') : 'Sesuai (selisih ' + rupiah_(rc.difference) + ' dijelaskan)');
+  }
+  var N = [n1, n2, n3, n4].map(function (x) { return Math.max(0, Math.min(100, Math.round(x))); });
+  var mulai = nb.length > 0 || mine.length > 0 || d.rec.length > 0 || d.tx.some(function (t) { return t.kind !== 'JOURNAL' && t.kind !== 'OPENING' && t.status !== 'PLANNED'; });
+  return { nilai: Math.round((N[0] + N[1] + N[2] + N[3]) / 4), tugas1: N[0], tugas2: N[1], mulai_aksi: mulai,
+    detail: { tugas1: { judul: 'Tugas 1 · Rekening baru & saldo awal (bobot 25)', nilai: N[0], rincian: R1 },
+              tugas2: { judul: 'Tugas 2 · Mutasi Mandiri (bobot 25)', nilai: N[1], rincian: R2 },
+              tugas3: { judul: 'Tugas 3 · Approval PJ mutasi BCA (bobot 25)', nilai: N[2], rincian: R3 },
+              tugas4: { judul: 'Tugas 4 · Rekonsiliasi (bobot 25)', nilai: N[3], rincian: R4 } } };
+}
+function progresF4_(ss, p, soal) {
+  var d = dataF4_(ss, Number(p.result_id)), sisa = [], B = soal.bank;
+  if (d.bank.length < 3) sisa.push('Tugas 1: rekening ' + soal.baru.label + ' belum ditambahkan.');
+  var pend = d.tx.filter(function (t) { return t.status === 'PLANNED'; });
+  if (pend.length) sisa.push(pend.length + ' mutasi masih menunggu persetujuan PJ.');
+  [[B.mandiri, 'Mandiri'], [B.bca, 'BCA']].forEach(function (z) {
+    var r = d.rec.filter(function (x) { return String(x.bank_id) === String(z[0]); })[0];
+    if (!r) sisa.push('Tugas 4: rekonsiliasi ' + z[1] + ' belum dibuat.'); else if (r.status !== 'APPROVED') sisa.push('Tugas 4: rekonsiliasi ' + z[1] + ' belum disetujui.');
+  });
   return { sisa: sisa };
 }
 
