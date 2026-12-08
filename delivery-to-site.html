@@ -313,6 +313,7 @@ document.getElementById('btnStartQrScan').onclick = async () => {
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 720 } } });
     video.srcObject = stream;
+    video.style.transform = '';
     await video.play();
     canvas.width = video.videoWidth; canvas.height = video.videoHeight;
     wrap.style.display = "block";
@@ -397,6 +398,8 @@ async function ensureCameraStream(facingMode) {
     video: { facingMode: facingMode, width: { ideal: 1280 }, height: { ideal: 720 } }
   });
   video.srcObject = stream;
+  // Kamera depan tampil seperti cermin (hanya tampilan; snapshot ke canvas tetap asli)
+  video.style.transform = facingMode === 'user' ? 'scaleX(-1)' : '';
   await video.play();
   canvas.width = video.videoWidth;
   canvas.height = video.videoHeight;
