@@ -228,22 +228,23 @@ function doGet(e) {
 function doPost(e) {
   try {
     var body = JSON.parse(e.postData.contents || '{}');
-    if (body.action === 'login' || body.action === 'tugas' || body.action === 'selesai') {
+    if (body.action === 'login' || body.action === 'tugas' || body.action === 'selesai' || body.action === 'ulang') {
       var ssP = SpreadsheetApp.getActive(), p;
       try { p = cariPeserta_(ssP, body, true); }
       catch (eP) { return json_({ ok: false, message: eP.message === 'Kode latihan salah.' ? 'Kode latihan salah. Lihat kode di menu Training SmartFin Anda.' : eP.message }); }
       if (!modulSiap_(p)) {   // modul yang latihannya belum dibuat: tanpa soal & nilai
-        if (body.action === 'selesai') return json_({ ok: false, message: 'Latihan modul ini belum tersedia.' });
+        if (body.action === 'selesai' || body.action === 'ulang') return json_({ ok: false, message: 'Latihan modul ini belum tersedia.' });
         return json_({ ok: true, nama: p.nama, soal: null, status: 'TIDAK_ADA', progres: null, rapor: null });
       }
       var lkP = LockService.getScriptLock(); lkP.waitLock(25000);
       try {
+        if (body.action === 'ulang') return json_({ ok: true, ulang: ulang_(ssP, p) });
         var soal = ensureSoal_(ssP, p);   // soal + 4 request review dibuat saat pertama kali
         if (body.action === 'login') return json_({ ok: true, nama: p.nama });
         if (body.action === 'tugas') {
           tandaiMulai_(ssP, p);
           var nv = nilaiPeserta_(ssP, p);
-          return json_({ ok: true, nama: p.nama, soal: soalTampil_(soal), status: nv.status,
+          return json_({ ok: true, nama: p.nama, soal: soalTampil_(soal), status: nv.status, percobaan: nv.percobaan, maks_percobaan: nv.maks_percobaan, riwayat: nv.riwayat,
             progres: nv.status === 'SELESAI' ? null : progres_(ssP, p, soal),
             rapor: nv.status === 'SELESAI' ? nv : null });
         }
@@ -367,7 +368,11 @@ function json_(o) {
 var SOAL_SHEET = 'soal';
 var SOAL_COLS = ['result_id', 'nama', 'dibuat', 'soal_json'];
 var NILAI_SHEET = 'nilai';
-var NILAI_COLS = ['result_id', 'nama', 'session_id', 'nilai_praktik', 'tugas1', 'tugas2', 'status', 'mulai', 'selesai', 'dihitung', 'detail_json'];
+var NILAI_COLS = ['result_id', 'nama', 'session_id', 'nilai_praktik', 'tugas1', 'tugas2', 'status', 'mulai', 'selesai', 'dihitung', 'detail_json', 'percobaan', 'riwayat_json'];
+// Ulang praktik: peserta yang nilai praktiknya di bawah ULANG_BATAS boleh mengulang (soal baru, data latihannya dihapus),
+// maksimal ULANG_MAKS percobaan termasuk yang pertama. Nilai yang diambil trainer = percobaan terakhir.
+var ULANG_MAKS = 3, ULANG_BATAS = 60;
+var PUTARAN_GESER = 0;   // diisi per peserta: soal percobaan ke-2 dst. memakai acakan berbeda
 var PESERTA_ID_BASE = 80000000;
 var GROUP_TABLE = { Material: 'material', Consumables: 'consumables', Tools: 'tools', HeavyEquipment: 'heavyEquipment', ServiceOrder: 'serviceOrder' };
 
@@ -395,7 +400,7 @@ var VARIAN_T1 = [
 function putaran_() {
   var props = PropertiesService.getScriptProperties(), v = props.getProperty('LATIHAN_PUTARAN');
   if (!v) { v = String(1 + Math.floor(Math.random() * 999983)); props.setProperty('LATIHAN_PUTARAN', v); }
-  return Number(v);
+  return Number(v) + PUTARAN_GESER;
 }
 function putaranBaru_() { PropertiesService.getScriptProperties().setProperty('LATIHAN_PUTARAN', String(1 + Math.floor(Math.random() * 999983))); }
 
@@ -442,6 +447,7 @@ function tabRows_(ss, name, cols) {
     sh = ss.insertSheet(name); sh.appendRow(cols); sh.setFrozenRows(1);
     sh.getRange(1, 1, 1, cols.length).setFontWeight('bold').setBackground('#fde3d7');
   }
+  if (sh.getLastColumn() < cols.length) sh.getRange(1, 1, 1, cols.length).setValues([cols]).setFontWeight('bold').setBackground('#fde3d7');
   var last = sh.getLastRow();
   var vals = last > 1 ? sh.getRange(2, 1, last - 1, cols.length).getValues() : [];
   return { sh: sh, rows: vals.map(function (v, i) { var o = { _row: i + 2 }; cols.forEach(function (c, j) { o[c] = v[j]; }); return o; }) };
@@ -455,6 +461,7 @@ function putRow_(t, cols, obj) {
 
 // ---------- membuat soal + paket review untuk 1 peserta (sekali saja) ----------
 function ensureSoal_(ss, p) {
+  geserPutaran_(ss, p);   // percobaan ulang praktik → acakan soal berbeda
   var t = tabRows_(ss, SOAL_SHEET, SOAL_COLS);
   var hit = t.rows.filter(function (x) { return String(x.result_id) === String(p.result_id); })[0];
   if (hit) {
@@ -715,36 +722,87 @@ function hitung_(ss, p, data) {
 }
 
 // Nilai satu peserta: beku bila sudah "Selesai", selain itu dihitung langsung.
+function infoUlang_(row, out) {
+  var n = Math.max(1, Number(row && row.percobaan) || 1), riw = [];
+  try { riw = row && row.riwayat_json ? JSON.parse(row.riwayat_json) : []; } catch (e) { riw = []; }
+  out.percobaan = n; out.maks_percobaan = ULANG_MAKS; out.batas_ulang = ULANG_BATAS; out.riwayat = riw;
+  out.boleh_ulang = out.status === 'SELESAI' && Number(out.nilai) < ULANG_BATAS && n < ULANG_MAKS;
+  return out;
+}
 function nilaiPeserta_(ss, p, data, simpan) {
   var t = tabRows_(ss, NILAI_SHEET, NILAI_COLS);
   var row = t.rows.filter(function (x) { return String(x.result_id) === String(p.result_id); })[0];
   if (row && row.status === 'SELESAI' && row.detail_json) {
-    return { result_id: String(p.result_id), nama: p.nama, session_id: p.session_id, nilai: Number(row.nilai_praktik), tugas1: Number(row.tugas1),
-             tugas2: Number(row.tugas2), status: 'SELESAI', mulai: String(row.mulai || ''), selesai: String(row.selesai || ''), detail: JSON.parse(row.detail_json) };
+    return infoUlang_(row, { result_id: String(p.result_id), nama: p.nama, session_id: p.session_id, nilai: Number(row.nilai_praktik), tugas1: Number(row.tugas1),
+             tugas2: Number(row.tugas2), status: 'SELESAI', mulai: String(row.mulai || ''), selesai: String(row.selesai || ''), detail: JSON.parse(row.detail_json) });
   }
   var h = hitung_(ss, p, data);
   h.status = h.mulai_aksi ? 'BERJALAN' : 'BELUM';
   h.mulai = row ? String(row.mulai || '') : ''; h.selesai = '';
   if (simpan) putRow_(t, NILAI_COLS, { result_id: h.result_id, nama: h.nama, session_id: h.session_id, nilai_praktik: h.nilai, tugas1: h.tugas1, tugas2: h.tugas2,
-    status: h.status, mulai: h.mulai, selesai: '', dihitung: Utilities.formatDate(new Date(), 'Asia/Makassar', 'yyyy-MM-dd HH:mm:ss'), detail_json: JSON.stringify(h.detail) });
-  return h;
+    status: h.status, mulai: h.mulai, selesai: '', dihitung: Utilities.formatDate(new Date(), 'Asia/Makassar', 'yyyy-MM-dd HH:mm:ss'), detail_json: JSON.stringify(h.detail),
+    percobaan: row ? row.percobaan : '', riwayat_json: row ? row.riwayat_json : '' });
+  return infoUlang_(row, h);
 }
 function tandaiMulai_(ss, p) {
   var t = tabRows_(ss, NILAI_SHEET, NILAI_COLS);
   var row = t.rows.filter(function (x) { return String(x.result_id) === String(p.result_id); })[0];
   if (row && row.mulai) return;
   putRow_(t, NILAI_COLS, { result_id: p.result_id, nama: p.nama, session_id: p.session_id, status: 'BELUM',
-    mulai: Utilities.formatDate(new Date(), 'Asia/Makassar', 'yyyy-MM-dd HH:mm:ss') });
+    mulai: Utilities.formatDate(new Date(), 'Asia/Makassar', 'yyyy-MM-dd HH:mm:ss'), percobaan: row ? row.percobaan : '', riwayat_json: row ? row.riwayat_json : '' });
 }
 function selesai_(ss, p) {
   var h = hitung_(ss, p), t = tabRows_(ss, NILAI_SHEET, NILAI_COLS), now = Utilities.formatDate(new Date(), 'Asia/Makassar', 'yyyy-MM-dd HH:mm:ss');
   var row = t.rows.filter(function (x) { return String(x.result_id) === String(p.result_id); })[0];
   if (row && row.status === 'SELESAI') return nilaiPeserta_(ss, p);
   putRow_(t, NILAI_COLS, { result_id: h.result_id, nama: h.nama, session_id: h.session_id, nilai_praktik: h.nilai, tugas1: h.tugas1, tugas2: h.tugas2,
-    status: 'SELESAI', mulai: row ? row.mulai : '', selesai: now, dihitung: now, detail_json: JSON.stringify(h.detail) });
-  log_(ss, p.nama, 'SELESAI praktik · nilai ' + h.nilai);
+    status: 'SELESAI', mulai: row ? row.mulai : '', selesai: now, dihitung: now, detail_json: JSON.stringify(h.detail),
+    percobaan: row ? row.percobaan : '', riwayat_json: row ? row.riwayat_json : '' });
+  log_(ss, p.nama, 'SELESAI praktik · nilai ' + h.nilai + (row && Number(row.percobaan) > 1 ? ' (percobaan ' + row.percobaan + ')' : ''));
   h.status = 'SELESAI'; h.mulai = row ? String(row.mulai || '') : ''; h.selesai = now;
-  return h;
+  return infoUlang_(row, h);
+}
+
+// Ulang praktik: arsipkan nilai lama, hapus semua data latihan milik peserta, soal dibuat ulang (acakan baru) saat dibuka.
+var PEMILIK_KOLOM = ['PemohonId', 'Pemilik', 'PembuatId', 'PendaftarId', 'created_by_id', 'requested_by_id'];
+function hapusMilik_(ss, rid) {
+  var owner = String(PESERTA_ID_BASE + Number(rid)), n = 0;
+  Object.keys(TABLES).forEach(function (name) {
+    var sh = ss.getSheetByName(name);
+    if (!sh || sh.getLastRow() < 2) return;
+    var vals = sh.getRange(2, 2, sh.getLastRow() - 1, 1).getValues(), hapus = [];
+    vals.forEach(function (v, i) {
+      var o; try { o = JSON.parse(v[0] || '{}'); } catch (e) { return; }
+      var milik = String(o.Latihan_Untuk || '') === String(rid) || PEMILIK_KOLOM.some(function (k) { return o[k] !== undefined && o[k] !== null && String(o[k]) === owner; });
+      if (milik) hapus.push(i + 2);
+    });
+    for (var j = hapus.length - 1; j >= 0; ) {   // hapus dari bawah, per blok baris berurutan
+      var akhir = hapus[j], awal = akhir;
+      while (j > 0 && hapus[j - 1] === awal - 1) { j--; awal--; }
+      sh.deleteRows(awal, akhir - awal + 1); n += akhir - awal + 1; j--;
+    }
+  });
+  return n;
+}
+function ulang_(ss, p) {
+  var t = tabRows_(ss, NILAI_SHEET, NILAI_COLS), row = t.rows.filter(function (x) { return String(x.result_id) === String(p.result_id); })[0];
+  if (!row || row.status !== 'SELESAI') throw new Error('Praktik belum dikunci, jadi belum bisa diulang.');
+  var n = Math.max(1, Number(row.percobaan) || 1);
+  if (Number(row.nilai_praktik) >= ULANG_BATAS) throw new Error('Nilai praktik Anda sudah memenuhi batas minimal ' + ULANG_BATAS + ', tidak perlu diulang.');
+  if (n >= ULANG_MAKS) throw new Error('Jatah ulang praktik sudah habis (' + ULANG_MAKS + ' kali percobaan). Hubungi trainer.');
+  var riw = []; try { riw = row.riwayat_json ? JSON.parse(row.riwayat_json) : []; } catch (e) { riw = []; }
+  riw.push({ percobaan: n, nilai: Number(row.nilai_praktik), selesai: String(row.selesai || '') });
+  var dihapus = hapusMilik_(ss, p.result_id);
+  var ts = tabRows_(ss, SOAL_SHEET, SOAL_COLS), sr = ts.rows.filter(function (x) { return String(x.result_id) === String(p.result_id); })[0];
+  if (sr) ts.sh.deleteRows(sr._row, 1);
+  putRow_(t, NILAI_COLS, { result_id: p.result_id, nama: p.nama, session_id: p.session_id, nilai_praktik: '', tugas1: '', tugas2: '', status: 'BELUM',
+    mulai: '', selesai: '', dihitung: '', detail_json: '', percobaan: n + 1, riwayat_json: JSON.stringify(riw) });
+  log_(ss, p.nama, 'ULANG praktik · percobaan ' + (n + 1) + ' dari ' + ULANG_MAKS + ' (nilai sebelumnya ' + row.nilai_praktik + ', ' + dihapus + ' baris data latihan dihapus)');
+  return { percobaan: n + 1, maks_percobaan: ULANG_MAKS };
+}
+function geserPutaran_(ss, p) {
+  var row = tabRows_(ss, NILAI_SHEET, NILAI_COLS).rows.filter(function (x) { return String(x.result_id) === String(p.result_id); })[0];
+  PUTARAN_GESER = (Math.max(1, Number(row && row.percobaan) || 1) - 1) * 7919;
 }
 
 // Teks soal untuk panel "Tugas Saya" (tanpa kunci jawaban paket review).
