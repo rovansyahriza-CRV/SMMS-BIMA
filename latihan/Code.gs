@@ -137,7 +137,9 @@ function savePeserta_(ss, body) {
             String(p.kode || '').trim().toUpperCase(), Utilities.formatDate(new Date(), 'Asia/Makassar', 'yyyy-MM-dd HH:mm:ss')];
   }).filter(function (r) { return r[0] && r[1] && r[4]; });
   var sh = pesertaSheet_(ss);
-  var keep = pesertaRows_(ss).filter(function (x) { return x.session_id !== sid; }).map(function (x) {
+  // Peserta yang dipindah dari sesi lain: baris lamanya ikut dibuang supaya namanya tidak muncul dobel di daftar login.
+  var baru = {}; list.forEach(function (r) { baru[r[0]] = true; });
+  var keep = pesertaRows_(ss).filter(function (x) { return x.session_id !== sid && !baru[String(x.result_id)]; }).map(function (x) {
     return [x.result_id, x.nama, x.session_id, x.module_no, x.kode, ''];
   });
   if (sh.getLastRow() > 1) sh.deleteRows(2, sh.getLastRow() - 1);
